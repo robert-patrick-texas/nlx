@@ -45,19 +45,76 @@ folder of each one, run `netlab down --cleanup`, then `netlab up`.
 
 ## Add a router image
 
-Your team supplies the vendor's image file and the license to use it. For a Catalyst 8000V:
+Your team supplies the vendor's image file and the license to use it. Router images that
+are virtual machines need `/dev/kvm`. On a virtual server, turn on nested virtualization.
+
+### Catalyst 8000V
 
 ```bash
 cd /srv/nlx/vrnetlab/cisco/c8000v
-cp ~/c8000v-universalk9_16G_serial.17.18.02.qcow2 .
-make
-docker images | grep vrnetlab
-sudo netlab defaults --system --yes devices.cat8000v.clab.image=vrnetlab/cisco_c8000v:17.18.02
+cp ~/c8000v-universalk9_16G_serial.17.18.05.qcow2 .
+make IMAGE=c8000v-universalk9_16G_serial.17.18.05.qcow2 docker-build
+rm c8000v-universalk9_16G_serial.17.18.05.qcow2
+sudo netlab defaults --system --yes devices.cat8000v.clab.image=vrnetlab/cisco_c8000v:17.18.05
+sudo netlab defaults --system --yes devices.cat8000v.clab.node.env.QEMU_SMP=2
+sudo netlab defaults --system --yes devices.cat8000v.clab.group_vars.netlab_config_mode=startup
 ```
 
-The last line matters: netlab looks for one exact version of each image. Router images
-that are virtual machines need `/dev/kvm`. On a virtual server, turn on nested
-virtualization.
+- **Name the file, as above.** `make` alone builds three variants of each image, and netlab
+  needs one. The build starts the router once, so it can take a while.
+- **The image line:** netlab looks for one exact version of each image. To use another
+  version for one router, set `image` on that node.
+- **The `QEMU_SMP` line** gives each router two processors. With one, the start took
+  several times as long in our test.
+- **The `startup` line** gives the router its configuration while it boots. Without it,
+  netlab turns on LLDP over SSH. That resets the router's management port and can break
+  the session. netlab calls this mode experimental, and it does not report errors in the
+  configuration.
+- **Memory:** each router takes 4 GB.
+
+### Catalyst 9000V
+
+```bash
+cd /srv/nlx/vrnetlab/cisco/cat9kv
+cp ~/cat9kv_prd.26.02.01.qcow2 .
+make IMAGE=cat9kv_prd.26.02.01.qcow2 docker-build
+rm cat9kv_prd.26.02.01.qcow2
+```
+
+netlab has no Catalyst 9000V of its own. Add this once to the end of
+`/etc/netlab/defaults.yml`, then use `device: cat9kv` in a lab:
+
+```yaml
+devices.cat9kv:
+  description: Cisco Catalyst 9000V
+  parent: ioll2
+  interface_name: GigabitEthernet1/0/{ifindex}
+  mgmt_if: GigabitEthernet0/0
+  clab:
+    image: vrnetlab/cisco_cat9kv:26.02.01
+    interface.name: eth{ifindex}
+    features.initial.healthcheck: true
+    group_vars.netlab_device_type: ioll2
+    node:
+      kind: cisco_cat9kv
+      type:
+      config_templates:
+      env:
+        CLAB_MGMT_PASSTHROUGH: "true"
+```
+
+- **Memory:** each switch takes 18 GB.
+- **Ports:** 8 ports can carry traffic, `GigabitEthernet1/0/1` to `1/0/8`. They come up
+  minutes after `netlab up` reports success.
+
+### Slow starts
+
+netlab stops waiting for a router after 10 minutes. If yours needs longer, add this to the
+lab's `topology.yml`:
+
+```yaml
+defaults.providers.clab.healthy_timeout: 2700
+```
 
 ## Before you trust it
 
@@ -75,10 +132,13 @@ Tested on 2026-12-29 on a clean Ubuntu 26.04 virtual machine:
   then run again.
 - One user started a lab, and another stopped it. Two users started labs together.
 - Labs with Linux, FRRouting, Nokia SR Linux, and a MikroTik router built with vrnetlab.
+- Catalyst 8000V 17.18.05 and 26.02.02, routing to each other with OSPF over IPv4 and IPv6.
+- Catalyst 9000V 26.02.01 in its standard mode (UADP), with a VLAN, and OSPF to FRRouting.
+  This test gave the switch 8 processors (`QEMU_SMP: 8`). The standard is 4.
 
 Not tested yet:
 
-- Cisco images, and the Catalyst 8000V steps above.
+- Cisco IOL, and the Catalyst 9000V in Q200 mode.
 - A physical server, and a lab connected to real equipment.
 - SSH after a restart of the server.
 - A server behind a proxy, and a move from one version of nlx to the next.
