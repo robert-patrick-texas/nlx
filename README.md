@@ -152,11 +152,13 @@ Tested on 2026-12-29 on a clean Ubuntu 26.04 virtual machine:
 - Catalyst 9000V 26.02.01 in its standard mode (UADP), with a VLAN, and OSPF to FRRouting.
   This test gave the switch 8 processors (`QEMU_SMP: 8`). The standard is 4.
 
+Tested on 2026-12-29 on a physical server: setup, `nlx test`, and SSH after a restart.
+
 Not tested yet:
 
 - Cisco IOL, and the Catalyst 9000V in Q200 mode.
-- A physical server, and a lab connected to real equipment.
-- SSH after a restart of the server.
+- Router images on a physical server.
+- A lab connected to real equipment.
 - A server behind a proxy.
 
 Not built yet: a command to remove a user, and a command to uninstall.
