@@ -122,6 +122,17 @@ devices.cat9kv:
 - **Ports:** 8 ports can carry traffic, `GigabitEthernet1/0/1` to `1/0/8`. They come up
   minutes after `netlab up` reports success.
 
+### Processor load
+
+A running 8000V keeps about one processor core busy, and a 9000V about two, even with no
+traffic. This is normal. The software that forwards packets looks for new ones all the time
+([Cisco explains it for the 8000V](https://www.cisco.com/c/en/us/support/docs/routers/catalyst-8000v-edge-software/225805-configure-and-troubleshoot-catalyst.html)).
+
+- **Plan for it:** a lab with three 8000Vs and one 9000V kept five cores busy on a physical
+  server. That puts the 9000V at about two. The start takes more.
+- **See it:** `docker stats --no-stream` shows each device. 100% is one core.
+- **Stop labs that nobody uses.** `nlx check` lists them and who started each one.
+
 ### Slow starts
 
 netlab stops waiting for a router after 10 minutes. If yours needs longer, add this to the
@@ -152,12 +163,12 @@ Tested on 2026-12-29 on a clean Ubuntu 26.04 virtual machine:
 - Catalyst 9000V 26.02.01 in its standard mode (UADP), with a VLAN, and OSPF to FRRouting.
 - The first recipe in the [cookbook](COOKBOOK.md): three 8000V routers and a 9000V switch.
 
-Tested on 2026-12-29 on a physical server: setup, `nlx test`, and SSH after a restart.
+Tested on 2026-12-29 on a physical server: setup, `nlx test`, SSH after a restart, and the first
+recipe in the cookbook.
 
 Not tested yet:
 
 - Cisco IOL, and the Catalyst 9000V in Q200 mode.
-- Router images on a physical server.
 - A lab connected to real equipment.
 - A server behind a proxy.
 

@@ -8,8 +8,9 @@ and `nlx check` shows no `FAIL`. The [README](README.md) explains the settings.
 Three routers, each with its own routed link to one switch. OSPF connects them all. Two
 routers run IOS XE 26.02.02 and one runs 17.18.05.
 
-Tested on 2026-12-29 on a slow virtual machine. `netlab up` took 19 minutes there, and the
-switch's ports 27 more. A physical server should be much faster.
+Tested on 2026-12-29 on a physical server, with pings, OSPF and LLDP. The devices take several
+minutes to start there. On a slow virtual machine `netlab up` took 19 minutes, and the switch's
+ports 27 more.
 
 ```text
  r1 (26.02.02) ---- Gi1/0/1 +----+
@@ -28,6 +29,8 @@ switch's ports 27 more. A physical server should be much faster.
 
 - 30 GB of free memory, 10 processors, about 40 GB of free disk, and KVM (`nlx check` shows
   it).
+- Five of those processors for as long as the lab runs, even with no traffic. The
+  [README](README.md#processor-load) says why.
 - The three image files from Cisco, and a license that allows this use.
 
 ### 1. Build the images
@@ -131,3 +134,13 @@ cd /srv/nlx/labs/cisco && netlab down --cleanup
 ```
 
 The lab file stays. Start the lab again with `netlab up`.
+
+This discards what you changed on a device by hand. To keep a copy of the configurations, run
+this before you stop the lab:
+
+```bash
+netlab collect -o saved
+```
+
+Name a folder, as above. Without a name they go into `config`, which `netlab down --cleanup`
+deletes.
