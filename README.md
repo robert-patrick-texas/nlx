@@ -67,4 +67,22 @@ virtualization.
   Many images use `admin` / `admin`. A `ufw` rule does not block this.
 - **Nothing is backed up.** Copy `/srv/nlx/labs` and `/etc/netlab` to another server.
 
+## Status
+
+Tested on 2026-12-29 on a clean Ubuntu 26.04 virtual machine:
+
+- Setup, a second setup that changed nothing, and a setup that was killed halfway and
+  then run again.
+- One user started a lab, and another stopped it. Two users started labs together.
+- Labs with Linux, FRRouting, Nokia SR Linux, and a MikroTik router built with vrnetlab.
+
+Not tested yet:
+
+- Cisco images, and the Catalyst 8000V steps above.
+- A physical server, and a lab connected to real equipment.
+- SSH after a restart of the server.
+- A server behind a proxy, and a move from one version of nlx to the next.
+
+Not built yet: a command to remove a user, and a command to uninstall.
+
 [`docs/SETUP-STEPS.md`](docs/SETUP-STEPS.md) lists each setup step and its reason.

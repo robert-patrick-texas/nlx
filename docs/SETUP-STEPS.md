@@ -1,8 +1,8 @@
 # What setup does, and why
 
-`nlx setup` does these steps in this order. Each one was first done by hand on a clean
-Ubuntu 26.04 virtual machine on 2026-12-29. The exact versions are at the top of the
-`nlx` script.
+`nlx setup` does these steps in this order. The install steps were first done by hand on
+a clean Ubuntu 26.04 virtual machine on 2026-12-29. The exact versions are at the top of
+the `nlx` script.
 
 | Step | What | Why it is done this way |
 |---|---|---|
@@ -16,7 +16,7 @@ Ubuntu 26.04 virtual machine on 2026-12-29. The exact versions are at the top of
 | 8 | Install `uv` in `/usr/local/bin`, and Python in `/opt/nlx/python` | By default `uv` run by root installs into root's home folder, which nobody else can open |
 | 9 | Install netlab with Ansible and Netmiko on Python 3.13 | `ansible-pylibssh` has no package for Python 3.15. netlab's installer holds Ansible at 11.10 |
 | 10 | Install Nokia's Ansible collection from GitHub | SR Linux needs it. Ansible Galaxy was down during the build |
-| 11 | Make the `netops` group, its `sudo` rule and the shared folders | Default ACLs keep each file open to the team, whatever a user's umask |
+| 11 | Make the `netops` group, its `sudo` rule and the shared folders | Default ACLs keep each file open to the team, whatever a user's umask. `sudo` asks for no password, because netlab calls it while it starts a lab |
 | 12 | Check out vrnetlab at one commit in `/srv/nlx/vrnetlab`, and tell git to trust it for all users | Its last tagged release is from January 2025. Without the trust setting git refuses everyone but the owner |
 | 13 | Put each lab user in `netops`, `docker` and `clab_admins` | netlab checks for the last two by name |
 
