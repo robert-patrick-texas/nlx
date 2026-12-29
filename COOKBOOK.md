@@ -1,0 +1,133 @@
+# nlx cookbook
+
+Complete labs to copy and run. Each recipe assumes a server where `sudo nlx setup` is done
+and `nlx check` shows no `FAIL`. The [README](README.md) explains the settings.
+
+## Three Catalyst 8000V routers and a Catalyst 9000V switch
+
+Three routers, each with its own routed link to one switch. OSPF connects them all. Two
+routers run IOS XE 26.02.02 and one runs 17.18.05.
+
+Tested on 2026-12-29 on a slow virtual machine. `netlab up` took 19 minutes there, and the
+switch's ports 27 more. A physical server should be much faster.
+
+```text
+ r1 (26.02.02) ---- Gi1/0/1 +----+
+ r2 (26.02.02) ---- Gi1/0/2 | sw | Catalyst 9000V 26.02.01
+ r3 (17.18.05) ---- Gi1/0/3 +----+
+```
+
+| Device | Loopback | Link to the switch |
+|---|---|---|
+| sw | 10.0.0.1 | |
+| r1 | 10.0.0.2 | 10.1.0.0/30 |
+| r2 | 10.0.0.3 | 10.1.0.4/30 |
+| r3 | 10.0.0.4 | 10.1.0.8/30 |
+
+**You need:**
+
+- 30 GB of free memory, 10 processors, about 40 GB of free disk, and KVM (`nlx check` shows
+  it).
+- The three image files from Cisco, and a license that allows this use.
+
+### 1. Build the images
+
+Do this once for each server. Set `IMAGES` to the folder that holds your files.
+
+```bash
+IMAGES=~/images
+
+cd /srv/nlx/vrnetlab/cisco/c8000v
+ln -s $IMAGES/c8000v-universalk9_16G_serial.17.18.05.qcow2 .
+ln -s $IMAGES/c8000v-universalk9_16G_serial.26.02.02.qcow2 .
+make IMAGE=c8000v-universalk9_16G_serial.17.18.05.qcow2 docker-build
+make IMAGE=c8000v-universalk9_16G_serial.26.02.02.qcow2 docker-build
+
+cd /srv/nlx/vrnetlab/cisco/cat9kv
+ln -s $IMAGES/cat9kv_prd.26.02.01.qcow2 .
+make IMAGE=cat9kv_prd.26.02.01.qcow2 docker-build
+
+docker images | grep cisco_
+```
+
+### 2. Add the settings
+
+Do this once for each server. Skip the first command if `grep cat9kv
+/etc/netlab/defaults.yml` already shows the switch.
+
+```bash
+sudo tee -a /etc/netlab/defaults.yml >/dev/null <<'EOF'
+
+devices.cat9kv:
+  description: Cisco Catalyst 9000V
+  parent: ioll2
+  interface_name: GigabitEthernet1/0/{ifindex}
+  mgmt_if: GigabitEthernet0/0
+  clab:
+    image: vrnetlab/cisco_cat9kv:26.02.01
+    interface.name: eth{ifindex}
+    features.initial.healthcheck: true
+    group_vars.netlab_device_type: ioll2
+    node:
+      kind: cisco_cat9kv
+      type:
+      config_templates:
+      env:
+        CLAB_MGMT_PASSTHROUGH: "true"
+EOF
+
+sudo netlab defaults --system --yes devices.cat8000v.clab.image=vrnetlab/cisco_c8000v:17.18.05
+sudo netlab defaults --system --yes devices.cat8000v.clab.node.env.QEMU_SMP=2
+sudo netlab defaults --system --yes devices.cat8000v.clab.group_vars.netlab_config_mode=startup
+```
+
+These settings are for the device type, so they cover every 8000V version. `QEMU_SMP=2`
+gives each router two processors.
+
+### 3. Start the lab
+
+```bash
+mkdir /srv/nlx/labs/cisco && cd /srv/nlx/labs/cisco
+cat > topology.yml <<'EOF'
+defaults.providers.clab.healthy_timeout: 2700
+
+module: [ ospf ]
+
+nodes:
+  sw: { device: cat9kv }
+  r1: { device: cat8000v, image: "vrnetlab/cisco_c8000v:26.02.02" }
+  r2: { device: cat8000v, image: "vrnetlab/cisco_c8000v:26.02.02" }
+  r3: { device: cat8000v, image: "vrnetlab/cisco_c8000v:17.18.05" }
+
+links: [ r1-sw, r2-sw, r3-sw ]
+EOF
+netlab up
+```
+
+### 4. Check it
+
+```bash
+netlab connect sw --show ip ospf neighbor
+```
+
+The switch shows three neighbors, all `FULL`. If the list is empty, wait: the switch's ports
+come up some minutes after `netlab up` reports success. Pings through the switch can fail for
+a few minutes more.
+
+Then open a router and reach another one through the switch:
+
+```bash
+netlab connect r1
+```
+
+```text
+r1# ping 10.0.0.4 source Loopback0
+```
+
+### 5. Stop it
+
+```bash
+cd /srv/nlx/labs/cisco && netlab down --cleanup
+```
+
+The lab file stays. Start the lab again with `netlab up`.
