@@ -1,0 +1,473 @@
+#!/usr/bin/env bash
+#
+# nlx: turn an Ubuntu 26.04 LTS server into a shared netlab server for one team.
+#
+#   sudo bash nlx setup               install everything, or repair and update it
+#   sudo nlx add-user NAME            let a person use the labs
+#   nlx check                         say what is wrong, change nothing
+#   sudo nlx test                     start a small lab, pass traffic, stop it
+#
+# Setup is safe to run again: it changes only what is missing or older than the versions
+# below. To update a server, run setup from a newer copy of this file.
+#
+set -euo pipefail
+umask 022
+
+NLX_VERSION=0.1.0
+
+# What setup installs. Each download is checked against its SHA-256 or its commit.
+DOCKER_VERSION=5:29.10.2-1~ubuntu.26.04~resolute
+CONTAINERD_VERSION=2.4.3-1~ubuntu.26.04~resolute
+BUILDX_VERSION=0.39.1-1~ubuntu.26.04~resolute
+DOCKER_KEY_SHA256=1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
+CONTAINERLAB_VERSION=0.83.0
+CONTAINERLAB_SHA256=679bce04e29f9f96784b6415d04675bb57ab52ffac3a63277f6157ee3635b998
+UV_VERSION=0.14.0
+UV_SHA256=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+VRNETLAB_COMMIT=ff1b3a7566f10b895c810184afe9aa49caccc5b6
+NOKIA_COMMIT=7e98be3ffbbe22e5f6b2fdad1f02cf481d4cbe0c
+
+# Python 3.13 and Ansible 11: netlab's own installer holds Ansible at 11.10 or older, and
+# that Ansible supports Python up to 3.13. The date keeps every other package repeatable.
+NETLAB_INSTALL=(--python 3.13 --exclude-newer 2026-12-29T00:00:00Z
+  --with 'ansible<=11.10' --with-executables-from ansible-core
+  --with 'netmiko[par4]' --with ansible-pylibssh --with ncclient --with jmespath
+  networklab==26.13)
+
+GROUP=netops
+OPT=/opt/nlx
+SRV=/srv/nlx
+COLLECTIONS=/usr/share/ansible/collections
+LOG=/var/log/nlx.log
+PACKAGES=(acl ca-certificates curl git jq make openssh-client sshpass)
+
+RANGE=172.30.0.0/15 # the first half is for labs, the second for Docker
+LAB_NET=
+DOCKER_NET=
+CHANGES=0
+WORK=
+
+# ---------------------------------------------------------------- small helpers
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'nlx: %s\n' "$*" >&2; exit 1; }
+changed() { CHANGES=$((CHANGES + 1)); say "  changed: $*"; }
+need_root() { [ "$(id -u)" = 0 ] || die "run this with sudo."; }
+
+# Run a command with its output in the log. On failure show the end of the log and stop.
+# 9>&- keeps setup's lock out of the command, which can outlive a setup that was killed.
+run() {
+  printf '\n+ %s\n' "$*" >>"$LOG"
+  "$@" >>"$LOG" 2>&1 </dev/null 9>&- || {
+    tail -n 20 "$LOG" >&2
+    die "this step failed: $1. The full log is $LOG. Fix the cause, then run setup again."
+  }
+}
+
+apt_get() {
+  run env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -qq -y \
+    -o Acquire::Retries=5 -o DPkg::Lock::Timeout=300 "$@"
+}
+
+# download URL FILE SHA256
+download() {
+  run curl -fsSL --retry 5 --retry-all-errors --connect-timeout 10 -o "$2" "$1"
+  printf '%s  %s\n' "$3" "$2" | sha256sum -c --quiet >>"$LOG" 2>&1 ||
+    die "the download does not match its SHA-256: $1. Nothing was installed from it."
+}
+
+# put PATH MODE: write standard input to PATH, only when the content differs.
+put() {
+  cat >"$WORK/put"
+  cmp -s "$WORK/put" "$1" && return
+  install -D -m "$2" "$WORK/put" "$1"
+  changed "$1"
+}
+
+deb_version() { dpkg-query -W -f='${db:Status-Status} ${Version}' "$1" 2>/dev/null | sed -n 's/^installed //p'; }
+older() { [ -z "$1" ] || dpkg --compare-versions "$1" lt "$2"; }
+in_group() { [[ " $(id -nG "$1") " == *" $2 "* ]]; }
+is_shared() { grep -qx "default:group:$GROUP:rwx" <<<"$(getfacl -cp "$1" 2>/dev/null)"; }
+members() { getent group "$GROUP" | cut -d: -f4 | tr ',' ' '; }
+
+no_labs_running() {
+  command -v docker >/dev/null || return 0
+  [ -z "$(docker ps -q --filter label=containerlab 2>/dev/null)" ] ||
+    die "$1 needs a change, and labs are running. Stop them first: netlab status --all"
+}
+
+# ---------------------------------------------------------------- setup
+
+preflight() {
+  # shellcheck source=/dev/null
+  . /etc/os-release
+  [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 26.04 ] || die "this needs Ubuntu 26.04 LTS."
+  [ "$(dpkg --print-architecture)" = amd64 ] || die "this needs an amd64 (x86-64) server."
+  local p
+  for p in docker.io podman-docker; do
+    [ -z "$(deb_version "$p")" ] || die "the package $p conflicts with Docker's own. Remove it: sudo apt remove $p"
+  done
+  if command -v snap >/dev/null && snap list docker >/dev/null 2>&1; then
+    die "Docker is installed as a snap, which conflicts. Remove it: sudo snap remove docker"
+  fi
+  check_private_group
+  if [ ! -e /etc/netlab/defaults.yml ] || [ ! -e /etc/docker/daemon.json ]; then
+    p=$(split_range) || exit 1
+    { read -r LAB_NET; read -r DOCKER_NET; } <<<"$p"
+  fi
+}
+
+# An account whose own group is netops shares its home folder with every member.
+check_private_group() {
+  local gid name home mode
+  gid=$(getent group "$GROUP" | cut -d: -f3) || return 0
+  [ -n "$gid" ] || return 0
+  while IFS=: read -r name _ _ g _ home _; do
+    [ "$g" = "$gid" ] && [ -d "$home" ] || continue
+    mode=$(stat -c %a "$home")
+    [ "$((0$mode & 070))" = 0 ] ||
+      die "$GROUP is the private group of the account $name, so each lab user could open $home. Close it first: sudo chmod 700 $home"
+  done < <(getent passwd)
+}
+
+# Split the /15 into 'labs' and 'docker' halves, and stop if the server already uses it.
+split_range() {
+  ip -j -4 route show table all | python3 -I -c '
+import ipaddress, json, sys
+try:
+    net = ipaddress.ip_network(sys.argv[1])
+except ValueError as err:
+    sys.exit(f"nlx: --range: {err}")
+if net.version != 4 or net.prefixlen != 15:
+    sys.exit("nlx: --range needs an IPv4 /15, such as 172.30.0.0/15")
+for route in json.load(sys.stdin):
+    dst, dev = route.get("dst", "default"), route.get("dev", "")
+    if dst == "default" or dev == "docker0" or dev.startswith(("br-", "nl_mgmt_")):
+        continue
+    if ipaddress.ip_network(dst, strict=False).overlaps(net):
+        sys.exit(f"nlx: the server already uses {dst} on {dev}. Choose another range: --range A.B.0.0/15")
+for half in net.subnets():
+    print(".".join(str(half.network_address).split(".")[:2]))
+' "$RANGE"
+}
+
+setup_packages() {
+  say "Ubuntu packages"
+  local p missing=()
+  # Finish what a power cut left half done. Another package command may still hold the lock.
+  for p in $(seq 60); do
+    dpkg --configure -a >>"$LOG" 2>&1 </dev/null 9>&- && break
+    [ "$p" != 60 ] || die "Ubuntu's package system is busy or broken. Try: sudo dpkg --configure -a"
+    sleep 5
+  done
+  for p in "${PACKAGES[@]}"; do [ -n "$(deb_version "$p")" ] || missing+=("$p"); done
+  [ ${#missing[@]} -gt 0 ] || return 0
+  apt_get update
+  apt_get install "${missing[@]}"
+  changed "installed ${missing[*]}"
+}
+
+setup_docker() {
+  say "Docker and containerlab"
+  # These two files are written once. After that they belong to the team.
+  if [ ! -e /etc/docker/daemon.json ]; then
+    no_labs_running /etc/docker/daemon.json
+    put /etc/docker/daemon.json 644 <<EOF
+{
+  "log-driver": "json-file",
+  "log-opts": {"max-size": "10m", "max-file": "3"},
+  "default-address-pools": [{"base": "$DOCKER_NET.0.0/16", "size": 24}]
+}
+EOF
+    if systemctl is-active -q docker; then run systemctl restart docker; fi
+  fi
+  if [ ! -e /etc/netlab/defaults.yml ]; then
+    put /etc/netlab/defaults.yml 644 <<EOF
+# netlab settings for everyone on this server. nlx wrote this file once and does not
+# change it again. Set the version of a router image here, for example:
+#   devices.cat8000v.clab.image: vrnetlab/cisco_c8000v:17.18.02
+provider: clab
+plugin: [ multilab ]
+lab_status_file: $SRV/state/status.yaml
+multilab:
+  auto_id: true
+  lock: $SRV/state/lab.lock
+  change:
+    addressing.mgmt.ipv4: '$LAB_NET.{id}.0/24'
+EOF
+  fi
+
+  if [ ! -e /etc/apt/keyrings/docker.asc ]; then
+    download https://download.docker.com/linux/ubuntu/gpg "$WORK/docker.asc" "$DOCKER_KEY_SHA256"
+    put /etc/apt/keyrings/docker.asc 644 <"$WORK/docker.asc"
+  fi
+  put /etc/apt/sources.list.d/docker.sources 644 <<'EOF'
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: resolute
+Components: stable
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+  if older "$(deb_version docker-ce)" "$DOCKER_VERSION"; then
+    no_labs_running Docker
+    apt_get update
+    apt_get install "docker-ce=$DOCKER_VERSION" "docker-ce-cli=$DOCKER_VERSION" \
+      "containerd.io=$CONTAINERD_VERSION" "docker-buildx-plugin=$BUILDX_VERSION"
+    changed "Docker ${DOCKER_VERSION%%-*}"
+  fi
+  if older "$(deb_version containerlab)" "$CONTAINERLAB_VERSION"; then
+    no_labs_running containerlab
+    chmod 755 "$WORK" # apt reads the package as its own user
+    download "https://github.com/srl-labs/containerlab/releases/download/v$CONTAINERLAB_VERSION/containerlab_${CONTAINERLAB_VERSION}_linux_amd64.deb" \
+      "$WORK/containerlab.deb" "$CONTAINERLAB_SHA256"
+    apt_get install "$WORK/containerlab.deb"
+    changed "containerlab $CONTAINERLAB_VERSION"
+  fi
+}
+
+setup_python() {
+  say "uv, the shared Python, and netlab"
+  local have
+  have=$(/usr/local/bin/uv --version 2>/dev/null | cut -d' ' -f2 || true)
+  if older "$have" "$UV_VERSION"; then
+    download "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-x86_64-unknown-linux-gnu.tar.gz" \
+      "$WORK/uv.tar.gz" "$UV_SHA256"
+    run tar -xzf "$WORK/uv.tar.gz" -C "$WORK" --strip-components=1
+    install -m 755 "$WORK/uv" "$WORK/uvx" /usr/local/bin/
+    changed "uv $UV_VERSION"
+  fi
+  # Without these, uv installs into root's home folder, which nobody else can open.
+  export UV_PYTHON_INSTALL_DIR=$OPT/python UV_TOOL_DIR=$OPT/tools UV_TOOL_BIN_DIR=/usr/local/bin
+  export UV_PYTHON_PREFERENCE=only-managed UV_HTTP_RETRIES=8
+  put /etc/profile.d/nlx.sh 644 <<EOF
+# Written by nlx: 'uv' finds the Python that everyone on this server shares.
+export UV_PYTHON_INSTALL_DIR=$OPT/python
+EOF
+
+  if [ "$(cat "$OPT/netlab.installed" 2>/dev/null)" != "${NETLAB_INSTALL[*]}" ] ||
+    ! /usr/local/bin/netlab version >/dev/null 2>&1; then
+    no_labs_running netlab
+    run /usr/local/bin/uv tool install --force "${NETLAB_INSTALL[@]}"
+    printf '%s\n' "${NETLAB_INSTALL[*]}" >"$OPT/netlab.installed"
+    changed "netlab ${NETLAB_INSTALL[-1]#*==}"
+  fi
+  # Nokia's collection for SR Linux is not part of Ansible. It comes from GitHub, not from
+  # Ansible Galaxy: one source fewer that can be down.
+  if [ "$(cat "$OPT/nokia.installed" 2>/dev/null)" != "$NOKIA_COMMIT" ]; then
+    run /usr/local/bin/ansible-galaxy collection install --force --no-deps -p "$COLLECTIONS" \
+      "git+https://github.com/nokia/srlinux-ansible-collection.git,$NOKIA_COMMIT"
+    printf '%s\n' "$NOKIA_COMMIT" >"$OPT/nokia.installed"
+    changed "the Ansible collection nokia.srlinux"
+  fi
+}
+
+# A folder where each file belongs to the team, whoever makes it and whatever their umask.
+team_folder() {
+  if [ ! -d "$1" ] || ! is_shared "$1"; then
+    install -d -m 2775 -g "$GROUP" "$1"
+    setfacl -m "g:$GROUP:rwx,d:g:$GROUP:rwx,d:m:rwx" "$1"
+    changed "$1"
+  fi
+}
+
+setup_team() {
+  say "The $GROUP group and the shared folders"
+  if ! getent group "$GROUP" >/dev/null; then
+    run groupadd "$GROUP"
+    changed "group $GROUP"
+  fi
+  put /etc/sudoers.d/nlx 440 <<EOF
+# Written by nlx. netlab calls sudo while it starts a lab.
+%$GROUP ALL=(ALL:ALL) NOPASSWD: ALL
+EOF
+  team_folder "$SRV/labs"
+  team_folder "$SRV/state"
+  team_folder "$SRV/vrnetlab"
+
+  if [ "$(git config --system --get-all safe.directory 2>/dev/null | grep -cx "$SRV/vrnetlab")" = 0 ]; then
+    run git config --system --add safe.directory "$SRV/vrnetlab"
+    changed "git trusts $SRV/vrnetlab for every user"
+  fi
+  if [ "$(git -C "$SRV/vrnetlab" rev-parse HEAD 2>/dev/null)" != "$VRNETLAB_COMMIT" ]; then
+    [ -d "$SRV/vrnetlab/.git" ] || run git -C "$SRV/vrnetlab" init -q
+    run git -C "$SRV/vrnetlab" fetch -q --depth 1 https://github.com/srl-labs/vrnetlab.git "$VRNETLAB_COMMIT"
+    run git -C "$SRV/vrnetlab" checkout -q "$VRNETLAB_COMMIT"
+    changed "vrnetlab ${VRNETLAB_COMMIT:0:7}"
+  fi
+}
+
+# netlab looks for the docker and clab_admins groups by name; netops alone is not enough.
+join_groups() {
+  local g
+  for g in "$GROUP" docker clab_admins; do
+    in_group "$1" "$g" && continue
+    run usermod -aG "$g" "$1"
+    changed "$1 is in the group $g"
+  done
+}
+
+add_user() {
+  [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "not a valid account name: $1"
+  [ "$1" != root ] || die "add a person's account, not root."
+  if ! id "$1" >/dev/null 2>&1; then
+    run useradd -m -s /bin/bash "$1"
+    changed "new account $1. It has no password or SSH key yet: add one."
+  fi
+  join_groups "$1"
+}
+
+cmd_setup() {
+  local users=() u
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --range) RANGE=${2:?--range needs a value}; shift 2 ;;
+      --user) users+=("${2:?--user needs a name}"); shift 2 ;;
+      *) die "setup does not know the option $1. See: nlx help" ;;
+    esac
+  done
+  need_root
+  [ -f "$0" ] || die "save this script to a file first, then run: sudo bash nlx setup"
+  exec 9>/run/nlx.lock
+  flock -n 9 || die "another nlx setup is running."
+  WORK=$(mktemp -d /tmp/nlx.XXXXXX)
+  trap 'rm -rf "/tmp/nlx.${WORK#/tmp/nlx.}"' EXIT
+
+  preflight
+  setup_packages
+  setup_docker
+  setup_python
+  setup_team
+  say "Lab users"
+  [ -z "${SUDO_USER:-}" ] || [ "$SUDO_USER" = root ] || users+=("$SUDO_USER")
+  for u in "${users[@]}"; do add_user "$u"; done
+  for u in $(members); do join_groups "$u"; done
+  if ! cmp -s "$0" /usr/local/bin/nlx; then
+    install -m 755 "$0" /usr/local/bin/nlx
+    changed "/usr/local/bin/nlx"
+  fi
+
+  say
+  cmd_check || exit 1
+  say
+  say "Setup is done. Changes: $CHANGES."
+  [ "$CHANGES" = 0 ] || say "New lab users log out and in once. Then try: sudo nlx test"
+}
+
+# ---------------------------------------------------------------- check
+
+cmd_check() {
+  local bad=0 u g free state file owner
+  ok() { say "ok    $*"; }
+  no() { say "FAIL  $*"; bad=1; }
+  note() { say "note  $*"; }
+
+  if systemctl is-active -q docker; then ok "Docker runs"; else no "Docker is stopped. Start it: sudo systemctl start docker"; fi
+  if older "$(deb_version containerlab)" "$CONTAINERLAB_VERSION"; then no "containerlab is missing or old. Run: sudo nlx setup"; else ok "containerlab $(deb_version containerlab)"; fi
+  if [ -x /usr/local/bin/uv ]; then ok "$(/usr/local/bin/uv --version)"; else no "uv is missing. Run: sudo nlx setup"; fi
+  if netlab version >/dev/null 2>&1; then ok "$(netlab version | head -n 1)"; else no "netlab does not start. Run: sudo nlx setup"; fi
+  if command -v ansible-playbook >/dev/null; then ok "Ansible"; else no "ansible-playbook is missing. Run: sudo nlx setup"; fi
+  if [ -e /etc/netlab/defaults.yml ]; then ok "/etc/netlab/defaults.yml"; else no "/etc/netlab/defaults.yml is missing. Run: sudo nlx setup"; fi
+  for g in labs state vrnetlab; do
+    if is_shared "$SRV/$g"; then ok "$SRV/$g is shared"; else no "$SRV/$g is not shared with $GROUP. Run: sudo nlx setup"; fi
+  done
+  for u in $(members); do
+    if in_group "$u" docker && in_group "$u" clab_admins; then ok "user $u"; else no "user $u cannot start labs. Run: sudo nlx add-user $u"; fi
+  done
+  [ -n "$(members)" ] || note "No lab users yet. Add one: sudo nlx add-user NAME"
+  if [ -e /dev/kvm ]; then ok "KVM"; else note "No /dev/kvm: container labs work, router images that are virtual machines do not. Turn on (nested) virtualization."; fi
+  free=$(df --output=avail -BG / | tail -n 1 | tr -dc 0-9)
+  if [ "$free" -ge 20 ]; then ok "$free GB of disk free"; else note "Only $free GB of disk free. Look at: docker system df"; fi
+  # After a restart of the server netlab still calls a lab started, but its nodes are not.
+  if [ -r /var/run/docker.sock ]; then
+    while IFS=$'\t' read -r state file owner; do
+      [ -n "$file" ] || continue
+      case $state in
+        running) note "Lab ${file%/*} runs, started by $owner" ;;
+        *) no "Lab ${file%/*} (by $owner) has stopped nodes. Run there: netlab down --cleanup, then netlab up" ;;
+      esac
+    done < <(docker ps -a --filter label=containerlab \
+      --format '{{.State}}\t{{.Label "clab-topo-file"}}\t{{.Label "clab-owner"}}' | sort -t $'\t' -k2,2 -k1,1 | sort -t $'\t' -k2,2 -u -s)
+  fi
+  return "$bad"
+}
+
+# ---------------------------------------------------------------- test
+
+cmd_test() {
+  need_root
+  local first last dir h1 _
+  # shellcheck disable=SC2046 # one word for each member
+  set -- $(members)
+  [ $# -gt 0 ] || die "there is no lab user yet. Add one: sudo nlx add-user NAME"
+  first=$1 last=${!#}
+  dir=$(runuser -u "$first" -- mktemp -d "$SRV/labs/nlx-test.XXXXXX")
+  chmod 2775 "$dir"
+  cat >"$dir/topology.yml" <<'EOF'
+module: [ ospf ]
+nodes:
+  h1: { device: linux }
+  r1: { device: frr }
+  r2: { device: frr }
+  h2: { device: linux }
+links: [ h1-r1, r1-r2, r2-h2 ]
+EOF
+  say "$first starts a lab: two hosts with two routers between them"
+  as() { runuser -l "$1" -c "cd '$dir' && $2" >>"$LOG" 2>&1 </dev/null; }
+  if as "$first" "netlab up"; then
+    h1=$(docker ps -q --filter "label=clab-topo-file=$dir/clab.yml" --filter label=clab-node-name=h1)
+    say "h1 pings h2 through both routers"
+    for _ in $(seq 60); do
+      docker exec "$h1" ping -c 1 -W 1 h2 >>"$LOG" 2>&1 && break
+      sleep 1
+    done
+    docker exec "$h1" ping -c 1 -W 1 h2 >>"$LOG" 2>&1 && pinged=yes
+  fi
+  say "$last stops the lab"
+  as "$last" "netlab down --cleanup" && stopped=yes
+  if [ "${pinged:-}${stopped:-}" != yesyes ]; then
+    die "the test failed. The lab is in $dir and the log is $LOG."
+  fi
+  rm -rf "$SRV/labs/nlx-test.${dir##*/nlx-test.}"
+  say "The test passed."
+}
+
+# ---------------------------------------------------------------- main
+
+usage() {
+  cat <<EOF
+nlx $NLX_VERSION: a shared netlab server on Ubuntu 26.04 LTS
+
+  sudo nlx setup [--range A.B.0.0/15] [--user NAME]...
+                         Install, repair or update. Safe to run again.
+                         --range: addresses for lab management and Docker. Your
+                         network must not use them. Default: $RANGE
+                         --user: a person who uses the labs. Repeat it for more.
+  sudo nlx add-user NAME Let a person use the labs. Makes the account if needed.
+  nlx check              Say what is wrong. Changes nothing.
+  sudo nlx test          Start a small lab, pass traffic, stop it.
+EOF
+}
+
+main() {
+  local cmd=${1:-help}
+  [ $# = 0 ] || shift
+  case $cmd in
+    setup) cmd_setup "$@" ;;
+    add-user)
+      need_root
+      [ $# = 1 ] || die "use: sudo nlx add-user NAME"
+      getent group clab_admins >/dev/null || die "run setup first: sudo nlx setup"
+      add_user "$1"
+      say "$1 can use the labs after the next login."
+      ;;
+    check) cmd_check ;;
+    test) cmd_test ;;
+    help | -h | --help) usage ;;
+    version | --version) say "nlx $NLX_VERSION" ;;
+    *) die "there is no command $cmd. See: nlx help" ;;
+  esac
+}
+
+# The last line starts the work, so a download that stops halfway does nothing.
+main "$@"

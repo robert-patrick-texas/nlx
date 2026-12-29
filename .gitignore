@@ -1,0 +1,23 @@
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# Vendor images and licenses are licensed files; never committed
+*.qcow2
+*.iso
+*.bin
+*.license
+*.tar.gz
+
+# Real values for one server; the committed example sits beside each
+local.env
+
+# Local notes and status files a developer keeps beside the tree; never committed
+/STATUS.md
+/CLAUDE.local.md
+/local-notes/
+# Claude Code's local settings, and the worktrees of its agents
+/.claude/
