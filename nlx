@@ -331,7 +331,7 @@ cmd_setup() {
   exec 9>/run/nlx.lock
   flock -n 9 || die "another nlx setup is running."
   WORK=$(mktemp -d /tmp/nlx.XXXXXX)
-  trap 'rm -rf "/tmp/nlx.${WORK#/tmp/nlx.}"' EXIT
+  trap 'WORK=${WORK#/tmp/nlx.}; rm -rf "/tmp/nlx.${WORK:?}"' EXIT
 
   preflight
   setup_packages
@@ -428,7 +428,8 @@ EOF
   if [ "${pinged:-}${stopped:-}" != yesyes ]; then
     die "the test failed. The lab is in $dir and the log is $LOG."
   fi
-  rm -rf "$SRV/labs/nlx-test.${dir##*/nlx-test.}"
+  dir=${dir#/srv/nlx/labs/nlx-test.}
+  rm -rf "/srv/nlx/labs/nlx-test.${dir:?}"
   say "The test passed."
 }
 
