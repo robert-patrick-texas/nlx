@@ -6,14 +6,16 @@
 #   sudo nlx add-user NAME            let a person use the labs
 #   nlx check                         say what is wrong, change nothing
 #   sudo nlx test                     start a small lab, pass traffic, stop it
+#   sudo nlx update                   get the newest nlx and run its setup
 #
 # Setup is safe to run again: it changes only what is missing or older than the versions
-# below. To update a server, run setup from a newer copy of this file.
+# below.
 #
 set -euo pipefail
 umask 022
 
-NLX_VERSION=0.1.0
+NLX_VERSION=0.2.0 # raise it with every change to this file
+REPO=https://github.com/robert-patrick-texas/nlx.git
 
 # What setup installs. Each download is checked against its SHA-256 or its commit.
 DOCKER_VERSION=5:29.10.2-1~ubuntu.26.04~resolute
@@ -54,13 +56,13 @@ die() { printf 'nlx: %s\n' "$*" >&2; exit 1; }
 changed() { CHANGES=$((CHANGES + 1)); say "  changed: $*"; }
 need_root() { [ "$(id -u)" = 0 ] || die "run this with sudo."; }
 
-# Run a command with its output in the log. On failure show the end of the log and stop.
+# Run a command with its output in the log. On failure show what it printed and stop.
 # 9>&- keeps setup's lock out of the command, which can outlive a setup that was killed.
 run() {
   printf '\n+ %s\n' "$*" >>"$LOG"
   "$@" >>"$LOG" 2>&1 </dev/null 9>&- || {
-    tail -n 20 "$LOG" >&2
-    die "this step failed: $1. The full log is $LOG. Fix the cause, then run setup again."
+    tac "$LOG" | sed '/^+ /q' | tac | tail -n 20 >&2
+    die "this step failed: $1. The full log is $LOG. Fix the cause, then try again."
   }
 }
 
@@ -439,6 +441,56 @@ EOF
   say "The test passed."
 }
 
+# ---------------------------------------------------------------- update
+
+nlx_version() { sed -nE 's/^NLX_VERSION=([0-9.]+).*/\1/p' "$1"; }
+
+# Print what a copy of this script installs: a name and a version on each line.
+pins() {
+  sed -nE -e 's/^(DOCKER|CONTAINERD|BUILDX|CONTAINERLAB|UV)_VERSION=/\L\1 /p' \
+    -e 's/^VRNETLAB_COMMIT=(.{7}).*/vrnetlab \1/p' -e 's/^ *networklab==(.*)\)$/netlab \1/p' "$1"
+}
+
+cmd_update() {
+  local installed=/usr/local/bin/nlx have new commit name version old answer
+  [ $# = 0 ] || die "update takes no options."
+  need_root
+  [ -f "$installed" ] || die "nlx is not installed yet. Run: sudo bash nlx setup"
+  WORK=$(mktemp -d /tmp/nlx.XXXXXX)
+  trap 'WORK=${WORK#/tmp/nlx.}; rm -rf "/tmp/nlx.${WORK:?}"' EXIT
+
+  # git gives one exact commit. A download from the website can be some minutes old.
+  run git clone -q --bare --depth 1 --branch main "$REPO" "$WORK/git"
+  commit=$(git -C "$WORK/git" rev-parse --short HEAD)
+  git -C "$WORK/git" show HEAD:nlx >"$WORK/nlx"
+  have=$(nlx_version "$installed")
+  new=$(nlx_version "$WORK/nlx")
+  if [ -z "$new" ] || ! bash -n "$WORK/nlx" 2>>"$LOG"; then
+    die "the published nlx (commit $commit) does not work. Nothing changed."
+  fi
+  if cmp -s "$WORK/nlx" "$installed"; then
+    say "nlx $have is the newest."
+    return
+  fi
+  if older "$new" "$have"; then
+    die "the published nlx $new is older than the installed $have. Nothing changed."
+  fi
+
+  say "Installed: nlx $have"
+  say "Newest:    nlx $new (commit $commit)"
+  while read -r name version; do
+    old=$(pins "$installed" | sed -n "s/^$name //p")
+    [ "$old" = "$version" ] || say "  $name: ${old:-none} -> $version"
+  done < <(pins "$WORK/nlx")
+  printf 'Update now? [y/N] '
+  read -r answer || true
+  case $answer in
+    y | Y | yes) ;;
+    *) say "Nothing changed."; return ;;
+  esac
+  bash "$WORK/nlx" setup
+}
+
 # ---------------------------------------------------------------- main
 
 usage() {
@@ -453,6 +505,7 @@ nlx $NLX_VERSION: a shared netlab server on Ubuntu 26.04 LTS
   sudo nlx add-user NAME Let a person use the labs. Makes the account if needed.
   nlx check              Say what is wrong. Changes nothing.
   sudo nlx test          Start a small lab, pass traffic, stop it.
+  sudo nlx update        Get the newest nlx, show what changes, ask, and run its setup.
 EOF
 }
 
@@ -470,11 +523,13 @@ main() {
       ;;
     check) cmd_check ;;
     test) cmd_test ;;
+    update) cmd_update "$@" ;;
     help | -h | --help) usage ;;
     version | --version) say "nlx $NLX_VERSION" ;;
     *) die "there is no command $cmd. See: nlx help" ;;
   esac
 }
 
-# The last line starts the work, so a download that stops halfway does nothing.
-main "$@"
+# The last line starts the work, so a download that stops halfway does nothing. The exit is
+# on the same line because an update replaces this file while bash still reads it.
+main "$@"; exit

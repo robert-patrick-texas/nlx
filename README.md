@@ -39,9 +39,24 @@ netlab down --cleanup
 | `sudo nlx add-user NAME` | Let a person use the labs |
 | `nlx check` | Say what is wrong and how to fix it |
 | `sudo nlx test` | Start a small lab, pass traffic, stop it |
+| `sudo nlx update` | Get the newest nlx, show what changes, ask, and run its setup |
 
 **After the server restarts,** labs do not come back whole. `nlx check` lists them. In the
 folder of each one, run `netlab down --cleanup`, then `netlab up`.
+
+## Update
+
+```bash
+sudo nlx update
+```
+
+It shows the installed and the newest version, and asks before it changes anything. Stop all
+labs first if Docker, containerlab or netlab has to change: setup refuses while a lab runs.
+Your settings in `/etc/netlab/defaults.yml` stay as they are.
+
+The update runs the newest script from this repository as root. There is no command to go
+back to an older version. Version 0.1.0 has no `update`: run the install commands above
+once more.
 
 ## Add a router image
 
@@ -130,6 +145,7 @@ Tested on 2026-12-29 on a clean Ubuntu 26.04 virtual machine:
 
 - Setup, a second setup that changed nothing, and a setup that was killed halfway and
   then run again.
+- `nlx update` from older versions of Docker, containerlab, uv and netlab.
 - One user started a lab, and another stopped it. Two users started labs together.
 - Labs with Linux, FRRouting, Nokia SR Linux, and a MikroTik router built with vrnetlab.
 - Catalyst 8000V 17.18.05 and 26.02.02, routing to each other with OSPF over IPv4 and IPv6.
@@ -141,7 +157,7 @@ Not tested yet:
 - Cisco IOL, and the Catalyst 9000V in Q200 mode.
 - A physical server, and a lab connected to real equipment.
 - SSH after a restart of the server.
-- A server behind a proxy, and a move from one version of nlx to the next.
+- A server behind a proxy.
 
 Not built yet: a command to remove a user, and a command to uninstall.
 
