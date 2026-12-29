@@ -104,6 +104,10 @@ preflight() {
   [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 26.04 ] || die "this needs Ubuntu 26.04 LTS."
   [ "$(dpkg --print-architecture)" = amd64 ] || die "this needs an amd64 (x86-64) server."
   local p
+  for p in "$OPT" "$SRV"; do
+    [ ! -e "$p" ] || [ -d "$p" ] ||
+      die "$p is a file, and setup needs a folder with that name. Move the file first: sudo mv $p ~/"
+  done
   for p in docker.io podman-docker; do
     [ -z "$(deb_version "$p")" ] || die "the package $p conflicts with Docker's own. Remove it: sudo apt remove $p"
   done
@@ -308,9 +312,11 @@ join_groups() {
 }
 
 add_user() {
-  [[ $1 =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "not a valid account name: $1"
   [ "$1" != root ] || die "add a person's account, not root."
-  if ! id "$1" >/dev/null 2>&1; then
+  # An account that exists is fine whatever its name. The pattern is for a new one.
+  if [ "$(id -un -- "$1" 2>/dev/null)" != "$1" ]; then
+    [[ $1 =~ ^[a-z_]([a-z0-9_.-]{0,30}[a-z0-9_-])?$ ]] ||
+      die "there is no account $1, and that name is not valid for a new one."
     run useradd -m -s /bin/bash "$1"
     changed "new account $1. It has no password or SSH key yet: add one."
   fi
