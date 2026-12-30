@@ -8,9 +8,8 @@ and `nlx check` shows no `FAIL`. The [README](README.md) explains the settings.
 Three routers, each with its own routed link to one switch. OSPF connects them all. Two
 routers run IOS XE 26.02.02 and one runs 17.18.05.
 
-Tested on 2026-12-29 on a physical server, with pings, OSPF and LLDP. The devices take several
-minutes to start there. On a slow virtual machine `netlab up` took 22 minutes, and the lab passed
-its tests after 59.
+Tested on 2026-12-29 on a physical server, with pings, OSPF and LLDP. The lab worked there after
+9 minutes. See [How long it takes](#how-long-it-takes).
 
 ```text
  r1 (26.02.02) ---- Gi1/0/1 +----+
@@ -124,6 +123,21 @@ nlx time
 `nlx time` runs `netlab up`, then waits until the lab passes the tests in the section
 `validate`, and records how long both took. Plain `netlab up` starts the lab too.
 
+At the end it prints this. The times are from the physical server below:
+
+```text
+Waiting until the lab passes its own tests
+  4m35s  [FAIL] ...
+  8m35s  [FAIL] ...
+
+netlab up:       4m12s
+The lab works:   8m44s
+```
+
+**A `[FAIL]` line here is normal.** It names the test that the lab does not pass yet, and a new
+line appears when that changes. `nlx time` keeps waiting until every test passes. It also shows
+how long each Cisco device took to boot.
+
 ### 4. Check it
 
 ```bash
@@ -162,3 +176,20 @@ netlab collect -o saved
 
 Name a folder, as above. Without a name they go into `config`, which `netlab down --cleanup`
 deletes.
+
+### How long it takes
+
+| Server | `netlab up` | The lab works |
+|---|---|---|
+| Cisco UCS C220 M4, two Xeon E5-2690 at 2.6 GHz, 256 GB of memory | 4m12s | 8m44s |
+| Example nested virtualization on slow VM (16 processors, 40 GB of memory) | 21m34s | 59m13s |
+
+Wait for the second time, not the first. Between the two, the switch's ports are not up yet.
+
+`nlx time --list` shows every start that was measured on your server, so you can compare labs.
+This line is from the slow VM:
+
+```text
+Started           Lab              netlab up  Works      Other labs  Devices
+2026-12-29 23:00  cisco            21m34s     59m13s     0           3 cisco_c8000v, 1 cisco_cat9kv
+```
