@@ -33,61 +33,25 @@ Tested on 2026-12-29 on a physical server, with pings, OSPF and LLDP. The lab wo
   [README](README.md#processor-load) says why.
 - The three image files from Cisco, and a license that allows this use.
 
-### 1. Build the images
+### 1. Add the images
 
 Do this once for each server. Set `IMAGES` to the folder that holds your files.
 
 ```bash
 IMAGES=~/images
 
-cd /srv/nlx/vrnetlab/cisco/c8000v
-ln -s $IMAGES/c8000v-universalk9_16G_serial.17.18.05.qcow2 .
-ln -s $IMAGES/c8000v-universalk9_16G_serial.26.02.02.qcow2 .
-make IMAGE=c8000v-universalk9_16G_serial.17.18.05.qcow2 docker-build
-make IMAGE=c8000v-universalk9_16G_serial.26.02.02.qcow2 docker-build
+cp $IMAGES/c8000v-universalk9_16G_serial.17.18.05.qcow2 /srv/nlx/images/
+cp $IMAGES/c8000v-universalk9_16G_serial.26.02.02.qcow2 /srv/nlx/images/
+cp $IMAGES/cat9kv_prd.26.02.01.qcow2 /srv/nlx/images/
 
-cd /srv/nlx/vrnetlab/cisco/cat9kv
-ln -s $IMAGES/cat9kv_prd.26.02.01.qcow2 .
-make IMAGE=cat9kv_prd.26.02.01.qcow2 docker-build
-
-docker images | grep cisco_
+sudo nlx images add
 ```
 
-### 2. Add the settings
+It builds the three images and adds the settings that netlab needs. At the end each one is
+`ready`. You can then delete the files from `/srv/nlx/images`. The
+[README](README.md#add-a-router-image) explains the rest.
 
-Do this once for each server. Skip the first command if `grep cat9kv
-/etc/netlab/defaults.yml` already shows the switch.
-
-```bash
-sudo tee -a /etc/netlab/defaults.yml >/dev/null <<'EOF'
-
-devices.cat9kv:
-  description: Cisco Catalyst 9000V
-  parent: ioll2
-  interface_name: GigabitEthernet1/0/{ifindex}
-  mgmt_if: GigabitEthernet0/0
-  clab:
-    image: vrnetlab/cisco_cat9kv:26.02.01
-    interface.name: eth{ifindex}
-    features.initial.healthcheck: true
-    group_vars.netlab_device_type: ioll2
-    node:
-      kind: cisco_cat9kv
-      type:
-      config_templates:
-      env:
-        CLAB_MGMT_PASSTHROUGH: "true"
-EOF
-
-sudo netlab defaults --system --yes devices.cat8000v.clab.image=vrnetlab/cisco_c8000v:17.18.05
-sudo netlab defaults --system --yes devices.cat8000v.clab.node.env.QEMU_SMP=2
-sudo netlab defaults --system --yes devices.cat8000v.clab.group_vars.netlab_config_mode=startup
-```
-
-These settings are for the device type, so they cover every 8000V version. `QEMU_SMP=2`
-gives each router two processors.
-
-### 3. Start the lab
+### 2. Start the lab
 
 ```bash
 mkdir /srv/nlx/labs/cisco && cd /srv/nlx/labs/cisco
@@ -139,7 +103,7 @@ The lab works:   8m44s
 line appears when that changes. `nlx time` keeps waiting until every test passes. It also shows
 how long each Cisco device took to boot.
 
-### 4. Check it
+### 3. Check it
 
 ```bash
 netlab validate
@@ -160,7 +124,7 @@ netlab connect r1
 r1# ping 10.0.0.4 source Loopback0
 ```
 
-### 5. Stop it
+### 4. Stop it
 
 ```bash
 cd /srv/nlx/labs/cisco && netlab down --cleanup

@@ -123,67 +123,77 @@ It lists what is removed and what is kept, and asks you to type `yes`.
 
 ## Add a router image
 
-Your team supplies the vendor's image file and the license to use it. Router images that
-are virtual machines need `/dev/kvm`. On a virtual server, turn on nested virtualization.
+Your team supplies the vendor's image files and the license to use them. Cisco's license for its
+CML images covers use in CML only: ask Cisco before you use them here.
 
-### Catalyst 8000V
+1. Copy the files into `/srv/nlx/images`. Single files, folders and Cisco's CML `refplat` ISO all
+   work.
+2. See what nlx makes of them. This changes nothing:
 
-```bash
-cd /srv/nlx/vrnetlab/cisco/c8000v
-cp ~/c8000v-universalk9_16G_serial.17.18.05.qcow2 .
-make IMAGE=c8000v-universalk9_16G_serial.17.18.05.qcow2 docker-build
-rm c8000v-universalk9_16G_serial.17.18.05.qcow2
-sudo netlab defaults --system --yes devices.cat8000v.clab.image=vrnetlab/cisco_c8000v:17.18.05
-sudo netlab defaults --system --yes devices.cat8000v.clab.node.env.QEMU_SMP=2
-sudo netlab defaults --system --yes devices.cat8000v.clab.group_vars.netlab_config_mode=startup
-```
+   ```bash
+   nlx images
+   ```
 
-- **Name the file, as above.** `make` alone builds three variants of each image, and netlab
-  needs one. The build starts the router once, so it can take a while.
-- **The image line:** netlab looks for one exact version of each image. To use another
-  version for one router, set `image` on that node.
-- **The `QEMU_SMP` line** gives each router two processors. With one, the start took
-  several times as long in our test.
-- **The `startup` line** gives the router its configuration while it boots. Without it,
-  netlab turns on LLDP over SSH. That resets the router's management port and can break
-  the session. netlab calls this mode experimental, and it does not report errors in the
+3. Build the images that are new or changed:
+
+   ```bash
+   sudo nlx images add
+   ```
+
+To use another folder, name it: `sudo nlx images add /lab-files`. Only root can look inside an ISO,
+so for a list of its files use `sudo nlx images`.
+
+| State | Meaning |
+|---|---|
+| `new` | There is no image from this file yet |
+| `changed` | The file is not the one that the image came from |
+| `ready` | Labs can use the image |
+| `unknown` | nlx does not know this file, and leaves it alone |
+
+**You can delete a file when its image is `ready`.** The image holds its own copy. But keep the
+file somewhere: `docker image prune -a` deletes each image that no lab uses at that moment, and
+then you need the file again.
+
+| Device in the lab file | Image | File name | Memory |
+|---|---|---|---|
+| `cat8000v` | Catalyst 8000V | `c8000v-*.qcow2` | 4 GB |
+| `cat9kv` | Catalyst 9000V | `cat9kv*.qcow2` | 18 GB |
+| `csr` | CSR 1000v | `csr1000v-*.qcow2` | 4 GB |
+| `iol` | IOL router | `iol-xe-*.tar.gz` | 1 GB |
+| `ioll2` | IOL switch | `ioll2-xe-*.tar.gz` | 1 GB |
+| `iosv` | IOSv router | `vios-*.qcow2` | 0.5 GB |
+| `iosvl2` | IOSv switch | `vios_l2-*.qcow2` | 0.8 GB |
+| `iosxr` | IOS XRd | `ios-xrd-control-plane-*.tar.gz` | 3 GB |
+| `xrv9k` | IOS XRv 9000 | `xrv9k-*.qcow2` | 24 GB |
+| `nxos` | Nexus 9300v | `nexus9300v*.qcow2` | 10 GB |
+| `asav` | ASAv firewall | `asav*.qcow2` | 2 GB |
+
+- **Keep the vendor's file name.** nlx reads the version from it.
+- **The version that labs use:** the first `add` sets the newest one. A version that you add later
+  changes nothing. To use it for one device, set `image` on that node. To use it in every lab:
+
+  ```bash
+  sudo netlab defaults --system --yes devices.cat8000v.clab.image=vrnetlab/cisco_c8000v:26.02.02
+  ```
+
+- **Images that you built by hand** with vrnetlab stay, and so do your settings.
+- **Virtual machines:** all but `iol`, `ioll2` and `iosxr` need `/dev/kvm`. On a virtual server,
+  turn on nested virtualization.
+- **Disk:** a build needs up to five times the size of the file for a while.
+- **Time:** the build starts an 8000V and a CSR once, so these two take some minutes.
+
+### Notes on some devices
+
+- **Catalyst 8000V:** nlx gives each router two processors. With one, the start took several times
+  as long in our test. The router gets its configuration while it boots (netlab's `startup` mode).
+  Without that, netlab turns on LLDP over SSH, which resets the router's management port and can
+  break the session. netlab calls this mode experimental, and it does not report errors in the
   configuration.
-- **Memory:** each router takes 4 GB.
-
-### Catalyst 9000V
-
-```bash
-cd /srv/nlx/vrnetlab/cisco/cat9kv
-cp ~/cat9kv_prd.26.02.01.qcow2 .
-make IMAGE=cat9kv_prd.26.02.01.qcow2 docker-build
-rm cat9kv_prd.26.02.01.qcow2
-```
-
-netlab has no Catalyst 9000V of its own. Add this once to the end of
-`/etc/netlab/defaults.yml`, then use `device: cat9kv` in a lab:
-
-```yaml
-devices.cat9kv:
-  description: Cisco Catalyst 9000V
-  parent: ioll2
-  interface_name: GigabitEthernet1/0/{ifindex}
-  mgmt_if: GigabitEthernet0/0
-  clab:
-    image: vrnetlab/cisco_cat9kv:26.02.01
-    interface.name: eth{ifindex}
-    features.initial.healthcheck: true
-    group_vars.netlab_device_type: ioll2
-    node:
-      kind: cisco_cat9kv
-      type:
-      config_templates:
-      env:
-        CLAB_MGMT_PASSTHROUGH: "true"
-```
-
-- **Memory:** each switch takes 18 GB.
-- **Ports:** 8 ports can carry traffic, `GigabitEthernet1/0/1` to `1/0/8`. They come up
-  minutes after `netlab up` reports success.
+- **Catalyst 9000V:** 8 ports can carry traffic, `GigabitEthernet1/0/1` to `1/0/8`. They come up
+  minutes after `netlab up` reports success. netlab does not have this device, so nlx adds it.
+- **IOS XRv 9000:** its first boot takes 20 minutes or more, in every lab. See
+  [Slow starts](#slow-starts). netlab does not have this device either. nlx adds it, with the
+  configuration that netlab has for IOS XRd.
 
 ### Processor load
 
@@ -232,8 +242,18 @@ Tested on 2026-12-29 on a clean Ubuntu 26.04 virtual machine:
 Tested on 2026-12-29 on a physical server: setup, `nlx test`, SSH after a restart, and the first
 recipe in the cookbook.
 
+Tested on 2026-12-30 on the virtual machine:
+
+- `nlx images` with a folder and with Cisco's CML `refplat` ISO of 2026-11-13: new, changed,
+  deleted, damaged and unknown files. Images that were built by hand stayed as they were.
+- A lab with an IOL router, an IOL switch and IOS XRd, with OSPF. It worked after 1m11s. The
+  files of its images were deleted before the start.
+- The build of the IOSv, IOSvL2, XRv 9000, Nexus 9300v and ASAv images.
+
 Not tested yet:
 
-- Cisco IOL, and the Catalyst 9000V in Q200 mode.
+- A working lab with IOSv, IOSvL2, the XRv 9000, Nexus 9300v, ASAv or CSR 1000v. The two IOSv
+  devices started, but the virtual machine was too slow for them to take their configuration.
+- The Catalyst 9000V in Q200 mode.
 - A lab connected to real equipment.
 - A server behind a proxy.

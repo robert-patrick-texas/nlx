@@ -8,6 +8,8 @@
 #   nlx check                         say what is wrong, change nothing
 #   sudo nlx test                     start a small lab, pass traffic, stop it
 #   sudo nlx update                   get the newest release of nlx and run its setup
+#   nlx images                        list the vendor's image files, and the images made from them
+#   sudo nlx images add               build the images that are new or changed
 #   nlx time                          start the lab in this folder and measure how long it takes
 #   sudo nlx uninstall                remove the software, keep the labs, images and settings
 #
@@ -17,7 +19,7 @@
 set -euo pipefail
 umask 022
 
-NLX_VERSION=0.4.0 # raise it with every change to this file
+NLX_VERSION=0.5.0 # raise it with every change to this file
 REPO=https://github.com/robert-patrick-texas/nlx
 
 # What setup installs. Each download is checked against its SHA-256 or its commit.
@@ -51,6 +53,7 @@ LAB_NET=
 DOCKER_NET=
 CHANGES=0
 WORK=
+BUILD=
 
 # ---------------------------------------------------------------- small helpers
 
@@ -207,6 +210,10 @@ multilab:
 EOF
   fi
 
+  # Each Cisco XRd router needs 4000 of these, and Ubuntu allows 128.
+  put /etc/sysctl.d/90-nlx.conf 644 <<<'fs.inotify.max_user_instances = 64000'
+  if [ "$(sysctl -n fs.inotify.max_user_instances)" -lt 64000 ]; then run sysctl -p /etc/sysctl.d/90-nlx.conf; fi
+
   if [ ! -e /etc/apt/keyrings/docker.asc ]; then
     download https://download.docker.com/linux/ubuntu/gpg "$WORK/docker.asc" "$DOCKER_KEY_SHA256"
     put /etc/apt/keyrings/docker.asc 644 <"$WORK/docker.asc"
@@ -292,6 +299,7 @@ setup_team() {
 %$GROUP ALL=(ALL:ALL) NOPASSWD: ALL
 EOF
   team_folder "$SRV/labs"
+  team_folder "$SRV/images"
   team_folder "$SRV/state"
   team_folder "$SRV/vrnetlab"
 
@@ -380,7 +388,7 @@ cmd_check() {
   if netlab version >/dev/null 2>&1; then ok "$(netlab version | head -n 1)"; else no "netlab does not start. Run: sudo nlx setup"; fi
   if command -v ansible-playbook >/dev/null; then ok "Ansible"; else no "ansible-playbook is missing. Run: sudo nlx setup"; fi
   if [ -e /etc/netlab/defaults.yml ]; then ok "/etc/netlab/defaults.yml"; else no "/etc/netlab/defaults.yml is missing. Run: sudo nlx setup"; fi
-  for g in labs state vrnetlab; do
+  for g in labs images state vrnetlab; do
     if is_shared "$SRV/$g"; then ok "$SRV/$g is shared"; else no "$SRV/$g is not shared with $GROUP. Run: sudo nlx setup"; fi
   done
   for u in $(members); do
@@ -443,6 +451,221 @@ EOF
   dir=${dir#/srv/nlx/labs/nlx-test.}
   rm -rf "/srv/nlx/labs/nlx-test.${dir:?}"
   say "The test passed."
+}
+
+# ---------------------------------------------------------------- images
+
+# image_of NAME: print the Docker image that nlx makes from a vendor's file, and the vrnetlab
+# folder that builds it. A minus means that Docker loads the file as it is. Nothing is
+# printed for a file that nlx does not know.
+image_of() {
+  local v='([0-9]+\.[0-9]+\.[0-9]+[a-z]?)' cml='([0-9]+)[.-]([0-9]+)[.-]([0-9]+[a-z]?)\.tar\.gz'
+  sed -nE <<<"$1" \
+    -e "s|^c8000v-[^ ]*[._]$v\.qcow2$|vrnetlab/cisco_c8000v:\1 c8000v|p" \
+    -e "s|^cat9kv[^ ]*[._-]([0-9]+\.[0-9]+\.[0-9]+[a-z0-9]*)\.qcow2$|vrnetlab/cisco_cat9kv:\1 cat9kv|p" \
+    -e "s|^csr1000v-[^ ]*[.-]$v(-serial)?\.qcow2$|vrnetlab/cisco_csr1000v:\1 csr1000v|p" \
+    -e "s|^iol-xe-$cml$|vrnetlab/cisco_iol:\1.\2.\3 iol|p" \
+    -e "s|^ioll2-xe-$cml$|vrnetlab/cisco_iol:L2-\1.\2.\3 iol|p" \
+    -e "s|^vios-[^ ]*\.([0-9]{2})([0-9]+)-([0-9]+)\.m([0-9]+[a-z]?)\.qcow2$|vrnetlab/cisco_vios:\1.\2.\3.M\4 vios|p" \
+    -e "s|^vios_l2-[^ ]*_([0-9]{8})\.qcow2$|vrnetlab/cisco_vios:L2-\1 vios|p" \
+    -e "s|^asav([0-9]+(-[0-9]+)+)\.qcow2$|vrnetlab/cisco_asav:\1 asav|p" \
+    -e "s|^nexus9[0-9]+v(64)?\.([0-9]+(\.[0-9A-Z]+)+)\.qcow2$|vrnetlab/cisco_n9kv:\2 n9kv|p" \
+    -e "s|^xrv9k-[^ ]*-$v\.qcow2$|vrnetlab/cisco_xrv9k:\1 xrv9k|p" \
+    -e "s|^ios-xrd-control-plane-$cml$|ios-xr/xrd-control-plane:\1.\2.\3 -|p"
+}
+
+# device_of IMAGE: print the name that a lab file uses for the device in a Docker image.
+device_of() {
+  case $1 in
+    *-previous-build) ;; # vrnetlab's own copy from its last build
+    vrnetlab/cisco_c8000v:*) echo cat8000v ;;
+    vrnetlab/cisco_cat9kv:*) echo cat9kv ;;
+    vrnetlab/cisco_csr1000v:*) echo csr ;;
+    vrnetlab/cisco_iol:L2-*) echo ioll2 ;;
+    vrnetlab/cisco_iol:*) echo iol ;;
+    vrnetlab/cisco_vios:L2-*) echo iosvl2 ;;
+    vrnetlab/cisco_vios:*) echo iosv ;;
+    vrnetlab/cisco_asav:*) echo asav ;;
+    vrnetlab/cisco_n9kv:*) echo nxos ;;
+    vrnetlab/cisco_xrv9k:*) echo xrv9k ;;
+    ios-xr/xrd-control-plane:*) echo iosxr ;;
+  esac
+}
+
+# image_state IMAGE FILE: print new, changed or ready. An image without a record was built by
+# hand, so it is ready. The SHA-256 is slow: use it only when the size or the time differs.
+image_state() {
+  local size time sum
+  docker image inspect "$1" >/dev/null 2>&1 || { echo new; return; }
+  read -r size time sum < <(awk -v i="$1" '$1 == i { print $2, $3, $4 }' "$SRV/state/images.txt" 2>/dev/null) || true
+  if [ -z "$sum" ] || [ "$(stat -Lc '%s %Y' "$2")" = "$size $time" ] ||
+    [ "$(sha256sum <"$2")" = "$sum  -" ]; then echo ready; else echo changed; fi
+}
+
+# record_image IMAGE FILE: remember the file that an image came from.
+record_image() {
+  local list=$SRV/state/images.txt now
+  now="$1 $(stat -Lc '%s %Y' "$2")"
+  ! grep -qsF "$now " "$list" || return 0
+  now+=" $(sha256sum <"$2" | cut -d' ' -f1)"
+  { awk -v i="$1" '$1 != i' "$list" 2>/dev/null || true; echo "$now"; } >"$WORK/images"
+  put "$list" 664 <"$WORK/images" >/dev/null
+}
+
+# build_image IMAGE FOLDER FILE
+build_image() {
+  local need free place
+  need=$(($(stat -Lc %s "$3") * 5 / 1024 ** 3 + 3))
+  for place in "$SRV" "$(docker info -f '{{.DockerRootDir}}')"; do
+    free=$(df --output=avail -BG "$place" | tail -n 1 | tr -dc 0-9)
+    [ "$free" -ge "$need" ] || die "this needs $need GB of free disk, and $place has $free GB."
+  done
+  if [ "$2" = - ]; then
+    run docker load -i "$3"
+  else
+    ln -sf "$3" "$BUILD/cisco/$2/" || die "cannot write to $BUILD."
+    run make -C "$BUILD/cisco/$2" "IMAGE=${3##*/}" "VERSION=${1##*:}" docker-build
+  fi
+  docker image inspect "$1" >/dev/null 2>&1 || die "the build ended without the image $1. See $LOG"
+}
+
+# default_image DEVICE IMAGE: make this the version that labs use, unless one is set already.
+default_image() {
+  setting() { run netlab defaults --system --yes "devices.$1"; }
+  if netlab defaults --system "devices.$1.clab.image" >/dev/null 2>&1; then return; fi
+  case $1 in
+    cat8000v)
+      setting cat8000v.clab.node.env.QEMU_SMP=2
+      setting cat8000v.clab.group_vars.netlab_config_mode=startup
+      ;;
+    # netlab does not have these two. Each borrows the configuration of a device it has.
+    cat9kv)
+      cat >>/etc/netlab/defaults.yml <<EOF
+
+devices.cat9kv:
+  description: Cisco Catalyst 9000V
+  parent: ioll2
+  interface_name: GigabitEthernet1/0/{ifindex}
+  mgmt_if: GigabitEthernet0/0
+  clab:
+    image: $2
+    interface.name: eth{ifindex}
+    features.initial.healthcheck: true
+    group_vars.netlab_device_type: ioll2
+    node:
+      kind: cisco_cat9kv
+      type:
+      config_templates:
+      env:
+        CLAB_MGMT_PASSTHROUGH: "true"
+EOF
+      ;;
+    xrv9k)
+      cat >>/etc/netlab/defaults.yml <<EOF
+
+devices.xrv9k:
+  description: Cisco IOS XRv 9000
+  parent: iosxr
+  clab:
+    image: $2
+    interface.name: eth{ifindex+1}
+    features.initial:
+      healthcheck: true
+      config_mode: [ netmiko ]
+    group_vars:
+      netlab_container: false
+      netlab_device_type: iosxr
+    node:
+      kind: cisco_xrv9k
+      config_templates:
+EOF
+      ;;
+  esac
+  setting "$1.clab.image=$2"
+  changed "labs with the device $1 use $2"
+}
+
+# Remove what cmd_images made. An ISO is mounted read only, so rm cannot reach into it.
+# shellcheck disable=SC2329 # the trap in cmd_images calls it
+images_cleanup() {
+  local m
+  for m in "$WORK"/iso*; do [ ! -d "$m" ] || umount "$m" 2>/dev/null || true; done
+  if [ -n "$BUILD" ]; then
+    cat "$BUILD"/cisco/*/cidfile 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1 || true
+    BUILD=${BUILD#/srv/nlx/state/build.}
+    rm -rf "/srv/nlx/state/build.${BUILD:?}"
+  fi
+  WORK=${WORK#/tmp/nlx.}
+  rm -rf "/tmp/nlx.${WORK:?}"
+}
+
+# List the vendor's files in a folder with the images made from them. With 'add', build the
+# images that are new or changed.
+cmd_images() {
+  local add=no from file name image folder state old start last='' n=0 rows=() unknown=() failed=()
+  if [ "${1:-}" = add ]; then add=yes; shift; need_root; fi
+  [ $# -le 1 ] || die "use: nlx images [FOLDER], or sudo nlx images add [FOLDER]"
+  [ $# = 1 ] || [ -d "$SRV/images" ] || die "there is no folder $SRV/images yet. Run: sudo nlx setup"
+  from=$(realpath -e -- "${1:-$SRV/images}" 2>/dev/null) || die "there is no $1."
+  docker info >/dev/null 2>&1 || die "Docker does not answer. Run: nlx check"
+  WORK=$(mktemp -d /tmp/nlx.XXXXXX)
+  trap images_cleanup EXIT
+  if [ $add = yes ]; then
+    exec 9>/run/nlx.lock
+    flock -n 9 || die "another nlx setup or nlx images is running."
+    BUILD=$(mktemp -d /srv/nlx/state/build.XXXXXX)
+    git -C "$SRV/vrnetlab" archive HEAD | tar -x -C "$BUILD"
+  fi
+
+  # Look inside an ISO as if it were a folder. Only root can mount it.
+  while read -r file; do
+    n=$((n + 1))
+    if [ "$(id -u)" != 0 ]; then
+      say "note  To see what is in ${file##*/}, run: sudo nlx images"
+    elif ! { mkdir "$WORK/iso$n" && mount -o ro,loop,nosuid,nodev "$file" "$WORK/iso$n" 2>/dev/null; }; then
+      say "note  Cannot open ${file##*/}. Is the copy complete?"
+    fi
+  done < <(find -L "$from" -type f -iname '*.iso')
+
+  # One row for each image, the newest version first.
+  while read -r file; do
+    name=$(image_of "${file##*/}")
+    if [ -n "$name" ]; then rows+=("$name $file"); else unknown+=("${file##*/}"); fi
+  done < <(find -L "$from" "$WORK" -type f \( -name '*.qcow2' -o -name '*.tar.gz' \) | sort)
+  [ ${#rows[@]} = 0 ] || mapfile -t rows < <(printf '%s\n' "${rows[@]}" | sort -s -u -k1,1Vr)
+
+  if [ $add = yes ]; then
+    for name in "${rows[@]}"; do
+      read -r image folder file <<<"$name"
+      state=$(image_state "$image" "$file")
+      if [ "$state" != ready ]; then
+        say "Building $image from ${file##*/}"
+        old=$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null) || true
+        start=$SECONDS
+        (build_image "$image" "$folder" "$file") || { failed+=("$image"); continue; }
+        changed "$image after $(minutes $((SECONDS - start)))"
+        # The image that this one replaces. Docker keeps it while a lab still uses it.
+        [ -z "$old" ] || docker rmi "$old" >/dev/null 2>&1 || true
+      fi
+      record_image "$image" "$file"
+      default_image "$(device_of "$image")" "$image"
+    done
+    say
+  fi
+
+  printf '%-8s %-9s %-34s %s\n' State Device Image File
+  for name in "${rows[@]}"; do
+    read -r image folder file <<<"$name"
+    last+=" $image "
+    printf '%-8s %-9s %-34s %s\n' "$(image_state "$image" "$file")" "$(device_of "$image")" "$image" "${file##*/}"
+  done
+  # An image stays when its file is deleted.
+  while read -r image; do
+    name=$(device_of "$image")
+    [ -z "$name" ] || [[ $last == *" $image "* ]] || printf '%-8s %-9s %-34s %s\n' ready "$name" "$image" -
+  done < <(docker images --format '{{.Repository}}:{{.Tag}}' | sort -Vr)
+  for name in "${unknown[@]}"; do printf '%-8s %-9s %-34s %s\n' unknown - - "$name"; done
+  [ ${#failed[@]} = 0 ] || die "these images were not built: ${failed[*]}. The full log is $LOG."
 }
 
 # ---------------------------------------------------------------- time
@@ -647,7 +870,7 @@ cmd_uninstall() {
   rm -rf /opt/nlx /usr/share/ansible/collections/ansible_collections/nokia/srlinux
   rm -f /usr/local/bin/uv /usr/local/bin/uvx /etc/profile.d/nlx.sh
   git config --system --unset-all safe.directory '^/srv/nlx/vrnetlab$' 2>/dev/null || true
-  rm -f /etc/sudoers.d/nlx /usr/local/bin/nlx
+  rm -f /etc/sudoers.d/nlx /etc/sysctl.d/90-nlx.conf /usr/local/bin/nlx
 
   say "nlx is uninstalled. Restart the server when you can: that clears Docker's network rules."
   say
@@ -675,6 +898,10 @@ nlx $NLX_VERSION: a shared netlab server on Ubuntu 26.04 LTS
   nlx check              Say what is wrong. Changes nothing.
   sudo nlx test          Start a small lab, pass traffic, stop it.
   sudo nlx update        Get the newest release, show what changes, ask, and run its setup.
+  nlx images [FOLDER]    List the image files in $SRV/images, or in FOLDER, and the
+                         images made from them.
+  sudo nlx images add [FOLDER]
+                         Build the images that are new or changed, for use in labs.
   nlx time               Start the lab in this folder. Measure until its own tests pass.
   nlx time --list        Show all measured starts.
   sudo nlx uninstall     Remove the software. The labs, images and settings stay.
@@ -697,6 +924,7 @@ main() {
     check) cmd_check ;;
     test) cmd_test ;;
     update) cmd_update "$@" ;;
+    images) cmd_images "$@" ;;
     time) cmd_time "$@" ;;
     uninstall) cmd_uninstall "$@" ;;
     help | -h | --help) usage ;;
