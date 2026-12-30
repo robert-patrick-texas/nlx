@@ -8,12 +8,12 @@ It does not install Vagrant or libvirt.
 ## Install
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/robert-patrick-texas/nlx/main/nlx
+curl -fsSLO https://github.com/robert-patrick-texas/nlx/releases/latest/download/nlx
 sudo bash nlx setup --user alice --user bob
 sudo nlx test
 ```
 
-Setup takes about a minute. Run it again at any time: it repairs what is missing and
+Setup takes some minutes, and says how long at the end. Run it again at any time: it repairs what is missing and
 leaves the rest alone. Log out and in once before you start a lab.
 
 **Choose the lab addresses first.** Labs and Docker use `172.30.0.0/15`. If your network
@@ -39,10 +39,39 @@ netlab down --cleanup
 | `sudo nlx add-user NAME` | Let a person use the labs |
 | `nlx check` | Say what is wrong and how to fix it |
 | `sudo nlx test` | Start a small lab, pass traffic, stop it |
-| `sudo nlx update` | Get the newest nlx, show what changes, ask, and run its setup |
+| `sudo nlx update` | Get the newest release, show what changes, ask, and run its setup |
+| `nlx time` | Start the lab in this folder and measure how long it takes |
+| `nlx time --list` | Show all measured starts |
 
 **After the server restarts,** labs do not come back whole. `nlx check` lists them. In the
 folder of each one, run `netlab down --cleanup`, then `netlab up`.
+
+## Measure a start
+
+`netlab up` can report success before a lab passes traffic. `nlx time` measures both moments:
+
+```bash
+cd /srv/nlx/labs/demo
+netlab down --cleanup
+nlx time
+```
+
+The lab file says what "works" means, in its own tests. This one waits for an OSPF neighbor:
+
+```yaml
+validate:
+  ospf:
+    description: r1 has an OSPF neighbor
+    nodes: [ r1 ]
+    devices: [ frr ]
+    exec: vtysh -c "show ip ospf neighbor"
+    valid: stdout.count('Full') == 1
+```
+
+- **While it waits,** it shows which test fails. It gives up after 90 minutes.
+- **`nlx time --list`** shows every measured start on this server: the lab, both times, how many
+  other labs ran, and the devices. Other labs make a start slower, so compare like with like.
+- **The netlab documents** explain [more tests](https://netlab.tools/topology/validate/).
 
 ## Update
 
@@ -54,8 +83,8 @@ It shows the installed and the newest version, and asks before it changes anythi
 labs first if Docker, containerlab or netlab has to change: setup refuses while a lab runs.
 Your settings in `/etc/netlab/defaults.yml` stay as they are.
 
-The update runs the newest script from this repository as root. There is no command to go
-back to an older version. Version 0.1.0 has no `update`: run the install commands above
+The update installs the newest [release](https://github.com/robert-patrick-texas/nlx/releases)
+and runs it as root. There is no command to go back to an older version. Version 0.1.0 has no `update`: run the install commands above
 once more.
 
 ## Add a router image
@@ -157,6 +186,7 @@ Tested on 2026-12-29 on a clean Ubuntu 26.04 virtual machine:
 - Setup, a second setup that changed nothing, and a setup that was killed halfway and
   then run again.
 - `nlx update` from older versions of Docker, containerlab, uv and netlab.
+- `nlx time` with small labs and with the first recipe in the cookbook.
 - One user started a lab, and another stopped it. Two users started labs together.
 - Labs with Linux, FRRouting, Nokia SR Linux, and a MikroTik router built with vrnetlab.
 - Catalyst 8000V 17.18.05 and 26.02.02, routing to each other with OSPF over IPv4 and IPv6.

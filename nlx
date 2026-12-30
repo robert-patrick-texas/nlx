@@ -6,7 +6,8 @@
 #   sudo nlx add-user NAME            let a person use the labs
 #   nlx check                         say what is wrong, change nothing
 #   sudo nlx test                     start a small lab, pass traffic, stop it
-#   sudo nlx update                   get the newest nlx and run its setup
+#   sudo nlx update                   get the newest release of nlx and run its setup
+#   nlx time                          start the lab in this folder and measure how long it takes
 #
 # Setup is safe to run again: it changes only what is missing or older than the versions
 # below.
@@ -14,8 +15,8 @@
 set -euo pipefail
 umask 022
 
-NLX_VERSION=0.2.0 # raise it with every change to this file
-REPO=https://github.com/robert-patrick-texas/nlx.git
+NLX_VERSION=0.3.0 # raise it with every change to this file
+REPO=https://github.com/robert-patrick-texas/nlx
 
 # What setup installs. Each download is checked against its SHA-256 or its commit.
 DOCKER_VERSION=5:29.10.2-1~ubuntu.26.04~resolute
@@ -54,6 +55,7 @@ WORK=
 say() { printf '%s\n' "$*"; }
 die() { printf 'nlx: %s\n' "$*" >&2; exit 1; }
 changed() { CHANGES=$((CHANGES + 1)); say "  changed: $*"; }
+minutes() { printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); }
 need_root() { [ "$(id -u)" = 0 ] || die "run this with sudo."; }
 
 # Run a command with its output in the log. On failure show what it printed and stop.
@@ -358,7 +360,7 @@ cmd_setup() {
   say
   cmd_check || exit 1
   say
-  say "Setup is done. Changes: $CHANGES."
+  say "Setup is done. Changes: $CHANGES. Time: $(minutes "$SECONDS")."
   [ "$CHANGES" = 0 ] || say "New lab users log out and in once. Then try: sudo nlx test"
 }
 
@@ -441,6 +443,71 @@ EOF
   say "The test passed."
 }
 
+# ---------------------------------------------------------------- time
+
+# Start the lab in this folder, and measure until it works. The lab file says what "works"
+# means: its own tests, in the section 'validate'.
+cmd_time() {
+  local file=$SRV/state/times.txt limit=5400 start up works=- others devices name node ready rc out why last=
+  if [ "${1:-}" = --list ]; then
+    [ -f "$file" ] || die "nothing is measured yet."
+    cat "$file"
+    return
+  fi
+  [ $# = 0 ] || die "use: nlx time, or nlx time --list"
+  [ "$(id -u)" != 0 ] || die "run this without sudo, as the person who starts the lab."
+  [ -f topology.yml ] || die "there is no topology.yml here. Go to the folder of a lab first."
+  [ ! -e netlab.lock ] || die "this lab is started already. Stop it first: netlab down --cleanup"
+  others=$(docker ps --filter label=containerlab --format '{{.Label "containerlab"}}' | sort -u | wc -l)
+
+  start=$SECONDS
+  netlab up || die "netlab up failed after $(minutes $((SECONDS - start))). Nothing was recorded."
+  up=$((SECONDS - start))
+
+  if grep -q '^validate:' topology.yml; then
+    say "Waiting until the lab passes its own tests"
+    while :; do
+      rc=0
+      out=$(netlab validate --skip-wait 2>&1) || rc=$?
+      # netlab calls it a success when it skips a test that it cannot run.
+      if [ "$rc" = 2 ] || grep -qF '[SKIPPED]' <<<"$out"; then
+        say "$out"
+        break
+      fi
+      if [ "$rc" = 0 ] || [ "$rc" = 3 ]; then
+        works=$((SECONDS - start))
+        break
+      fi
+      # Say why the lab does not work yet, each time the reason changes.
+      why=$(grep -m 1 -F '[FAIL]' <<<"$out" || true)
+      [ "$why" = "$last" ] || say "  $(minutes $((SECONDS - start)))  ${why:-$out}"
+      last=$why
+      [ $((SECONDS - start)) -le "$limit" ] || { works=never; break; }
+      sleep 5
+    done
+  fi
+
+  say
+  # vrnetlab writes to its log how long the start of its virtual machine took.
+  while IFS=$'\t' read -r name node; do
+    ready=$(docker logs "$name" 2>&1 | grep -ao 'Startup complete in: [0-9:]*' | tail -n 1 || true)
+    [ -z "$ready" ] || say "$node was ready after ${ready##* }"
+  done < <(docker ps --filter "label=clab-topo-file=$PWD/clab.yml" --format '{{.Names}}\t{{.Label "clab-node-name"}}' | sort -k2)
+  say "netlab up:       $(minutes "$up")"
+  case $works in
+    -) say "The lab works:   not measured. The lab file needs tests that can run, in the section validate." ;;
+    never) say "The lab works:   no, its tests still fail after $(minutes "$limit")." ;;
+    *) works=$(minutes "$works"); say "The lab works:   $works" ;;
+  esac
+
+  devices=$(docker ps --filter "label=clab-topo-file=$PWD/clab.yml" --format '{{.Label "clab-node-kind"}}' |
+    sort | uniq -c | awk '{printf "%s%s %s", sep, $1, $2; sep = ", "}')
+  [ -f "$file" ] || printf '%-17s %-16s %-10s %-10s %-11s %s\n' Started Lab 'netlab up' Works 'Other labs' Devices >"$file"
+  printf '%-17s %-16s %-10s %-10s %-11s %s\n' "$(date -d "-$((SECONDS - start)) seconds" '+%F %H:%M')" \
+    "${PWD##*/}" "$(minutes "$up")" "$works" "$others" "$devices" >>"$file"
+  say "Recorded. See all: nlx time --list"
+}
+
 # ---------------------------------------------------------------- update
 
 nlx_version() { sed -nE 's/^NLX_VERSION=([0-9.]+).*/\1/p' "$1"; }
@@ -452,32 +519,30 @@ pins() {
 }
 
 cmd_update() {
-  local installed=/usr/local/bin/nlx have new commit name version old answer
+  local installed=/usr/local/bin/nlx have new name version old answer
   [ $# = 0 ] || die "update takes no options."
   need_root
   [ -f "$installed" ] || die "nlx is not installed yet. Run: sudo bash nlx setup"
   WORK=$(mktemp -d /tmp/nlx.XXXXXX)
   trap 'WORK=${WORK#/tmp/nlx.}; rm -rf "/tmp/nlx.${WORK:?}"' EXIT
 
-  # git gives one exact commit. A download from the website can be some minutes old.
-  run git clone -q --bare --depth 1 --branch main "$REPO" "$WORK/git"
-  commit=$(git -C "$WORK/git" rev-parse --short HEAD)
-  git -C "$WORK/git" show HEAD:nlx >"$WORK/nlx"
+  # GitHub answers this address with the script of the newest release.
+  run curl -fsSL --retry 3 --connect-timeout 10 -o "$WORK/nlx" "$REPO/releases/latest/download/nlx"
   have=$(nlx_version "$installed")
   new=$(nlx_version "$WORK/nlx")
   if [ -z "$new" ] || ! bash -n "$WORK/nlx" 2>>"$LOG"; then
-    die "the published nlx (commit $commit) does not work. Nothing changed."
+    die "the newest release is not a working nlx. Nothing changed. See $REPO/releases"
   fi
   if cmp -s "$WORK/nlx" "$installed"; then
-    say "nlx $have is the newest."
+    say "nlx $have is the newest release."
     return
   fi
   if older "$new" "$have"; then
-    die "the published nlx $new is older than the installed $have. Nothing changed."
+    die "the newest release, $new, is older than the installed $have. Nothing changed."
   fi
 
   say "Installed: nlx $have"
-  say "Newest:    nlx $new (commit $commit)"
+  say "Newest:    nlx $new, $REPO/releases/tag/v$new"
   while read -r name version; do
     old=$(pins "$installed" | sed -n "s/^$name //p")
     [ "$old" = "$version" ] || say "  $name: ${old:-none} -> $version"
@@ -505,7 +570,9 @@ nlx $NLX_VERSION: a shared netlab server on Ubuntu 26.04 LTS
   sudo nlx add-user NAME Let a person use the labs. Makes the account if needed.
   nlx check              Say what is wrong. Changes nothing.
   sudo nlx test          Start a small lab, pass traffic, stop it.
-  sudo nlx update        Get the newest nlx, show what changes, ask, and run its setup.
+  sudo nlx update        Get the newest release, show what changes, ask, and run its setup.
+  nlx time               Start the lab in this folder. Measure until its own tests pass.
+  nlx time --list        Show all measured starts.
 EOF
 }
 
@@ -524,6 +591,7 @@ main() {
     check) cmd_check ;;
     test) cmd_test ;;
     update) cmd_update "$@" ;;
+    time) cmd_time "$@" ;;
     help | -h | --help) usage ;;
     version | --version) say "nlx $NLX_VERSION" ;;
     *) die "there is no command $cmd. See: nlx help" ;;

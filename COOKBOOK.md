@@ -9,8 +9,8 @@ Three routers, each with its own routed link to one switch. OSPF connects them a
 routers run IOS XE 26.02.02 and one runs 17.18.05.
 
 Tested on 2026-12-29 on a physical server, with pings, OSPF and LLDP. The devices take several
-minutes to start there. On a slow virtual machine `netlab up` took 19 minutes, and the switch's
-ports 27 more.
+minutes to start there. On a slow virtual machine `netlab up` took 22 minutes, and the lab passed
+its tests after 59.
 
 ```text
  r1 (26.02.02) ---- Gi1/0/1 +----+
@@ -103,13 +103,31 @@ nodes:
   r3: { device: cat8000v, image: "vrnetlab/cisco_c8000v:17.18.05" }
 
 links: [ r1-sw, r2-sw, r3-sw ]
+
+validate:
+  ospf:
+    description: The switch has three OSPF neighbors
+    nodes: [ sw ]
+    devices: [ cat9kv ]
+    exec: show ip ospf neighbor
+    valid: stdout.count('FULL') == 3
+  ping:
+    description: r1 and r2 reach r3 through the switch
+    nodes: [ r1, r2 ]
+    devices: [ cat8000v ]
+    exec: ping 10.0.0.4 source Loopback0
+    valid: "'!!!!' in stdout"
 EOF
-netlab up
+nlx time
 ```
+
+`nlx time` runs `netlab up`, then waits until the lab passes the tests in the section
+`validate`, and records how long both took. Plain `netlab up` starts the lab too.
 
 ### 4. Check it
 
 ```bash
+netlab validate
 netlab connect sw --show ip ospf neighbor
 ```
 
