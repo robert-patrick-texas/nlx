@@ -49,12 +49,41 @@ netlab down --cleanup
 | `nlx check` | Say what is wrong and how to fix it |
 | `sudo nlx test` | Start a small lab, pass traffic, stop it |
 | `sudo nlx update` | Get the newest release, show what changes, ask, and run its setup |
+| `nlx images` | List the image files, and the images made from them |
+| `sudo nlx images add` | Build the images that are new or changed |
+| `nlx status` | Show the started labs, and the state and load of each device |
 | `nlx time` | Start the lab in this folder and measure how long it takes |
 | `nlx time --list` | Show all measured starts |
 | `sudo nlx uninstall` | Remove the software, keep the labs, images and settings |
 
 **After the server restarts,** labs do not come back whole. `nlx check` lists them. In the
 folder of each one, run `netlab down --cleanup`, then `netlab up`.
+
+## See what runs
+
+```bash
+nlx status
+```
+
+```text
+Lab /srv/nlx/labs/demo, started by alice
+  Device     State      Up                 CPU    Memory  Image
+  r1         running    17 minutes          1%    0.5 GB  vrnetlab/cisco_iol:26.02.01
+  r2         ready      17 minutes        102%    4.1 GB  vrnetlab/cisco_c8000v:26.02.02
+  r3         not ready  17 minutes        199%   12.6 GB  vrnetlab/cisco_xrv9k:26.3.1
+```
+
+Below the labs it shows what they use together, and what is free on the server. 100% is one
+processor core.
+
+| State | Meaning |
+|---|---|
+| `ready` | The device has booted |
+| `not ready` | The device still boots, or it failed. The command to see its log is at the end |
+| `running` | The container runs. It does not report when its device has booted |
+| `stopped` | The container does not run |
+
+To follow a start, use `watch nlx status`.
 
 ## Measure a start
 
@@ -180,8 +209,8 @@ traffic. This is normal. The software that forwards packets looks for new ones a
 
 - **Plan for it:** a lab with three 8000Vs and one 9000V kept five cores busy on a physical
   server. That puts the 9000V at about two. The start takes more.
-- **See it:** `docker stats --no-stream` shows each device. 100% is one core.
-- **Stop labs that nobody uses.** `nlx check` lists them and who started each one.
+- **See it:** `nlx status` shows each device. 100% is one core.
+- **Stop labs that nobody uses.** `nlx status` lists them and who started each one.
 
 ### Slow starts
 
@@ -225,6 +254,7 @@ Tested on 2026-12-30 on the virtual machine:
   deleted, damaged and unknown files. Images that were built by hand stayed as they were.
 - A lab with an IOL router, an IOL switch and IOS XRd, with OSPF. It worked after 1m11s. The
   files of its images were deleted before the start.
+- `nlx status` with two labs, a device that still booted and a device that was stopped.
 - A lab with TRex, which sent traffic through an IOL router and got it back, and `routem`, which gave
   that router 100 BGP routes.
 - The build of the IOSv, IOSvL2, XRv 9000, Nexus 9300v and ASAv images.
@@ -233,6 +263,7 @@ Not tested yet:
 
 - A working lab with IOSv, IOSvL2, the XRv 9000, Nexus 9300v, ASAv or CSR 1000v. The two IOSv
   devices started, but the virtual machine was too slow for them to take their configuration.
+  Without KVM they were fast enough: all 12 switches and all 4 routers took theirs.
 - The Catalyst 9000V in Q200 mode.
 - A lab connected to real equipment.
 - A server behind a proxy.

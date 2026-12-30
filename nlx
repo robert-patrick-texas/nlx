@@ -10,6 +10,7 @@
 #   sudo nlx update                   get the newest release of nlx and run its setup
 #   nlx images                        list the vendor's image files, and the images made from them
 #   sudo nlx images add               build the images that are new or changed
+#   nlx status                        show the started labs, and the state and load of each device
 #   nlx time                          start the lab in this folder and measure how long it takes
 #   sudo nlx uninstall                remove the software, keep the labs, images and settings
 #
@@ -19,7 +20,7 @@
 set -euo pipefail
 umask 022
 
-NLX_VERSION=0.6.0 # raise it with every change to this file
+NLX_VERSION=0.7.0 # raise it with every change to this file
 REPO=https://github.com/robert-patrick-texas/nlx
 
 # What setup installs. Each download is checked against its SHA-256 or its commit.
@@ -609,6 +610,35 @@ def register():
 END
 }
 
+# Two fixes for vrnetlab. With both faults the device boots, but does not get its configuration.
+# 1. vrnetlab waits for a line on the console, and misses it when it arrives in two pieces.
+# 2. On IOSv, a log message in the middle of a line that vrnetlab types stops the typing.
+vrnetlab_fix() {
+  cat <<'END'
+--- a/cisco/vios/docker/launch.py
++++ b/cisco/vios/docker/launch.py
+@@ -156,3 +156,4 @@ class VIOS_vm(vrnetlab.VM):
+         with open(STARTUP_CONFIG_FILE, "r") as config:
+-            res = con.send_configs(config.readlines())
++            # A log message in the middle of a line makes scrapli wait for that line forever.
++            res = con.send_configs(["no logging console"] + config.readlines())
+             res += con.send_commands(["write memory"])
+--- a/common/vrnetlab.py
++++ b/common/vrnetlab.py
+@@ -1194,5 +1194,9 @@ class VM:
+
++        # The text can arrive in two pieces: search the end of the last one too.
++        text = getattr(self, "con_tail", b"") + buf
++        self.con_tail = text[-200:]
+         for i, obj in enumerate(regex_list):
+-            match = re.search(obj.decode(), buf.decode())
++            match = re.search(obj.decode(), text.decode(errors="replace"))
+             if match:
++                self.con_tail = b""
+                 return i, match, buf
+END
+}
+
 # build_image IMAGE FOLDER FILE
 build_image() {
   local need free place
@@ -724,6 +754,7 @@ cmd_images() {
     flock -n 9 || die "another nlx setup or nlx images is running."
     BUILD=$(mktemp -d /srv/nlx/state/build.XXXXXX)
     git -C "$SRV/vrnetlab" archive HEAD | tar -x -C "$BUILD"
+    vrnetlab_fix | git -C "$BUILD" apply || die "the fixes for vrnetlab do not fit this version of it."
   fi
 
   # Look inside an ISO as if it were a folder. Only root can mount it.
@@ -775,6 +806,46 @@ cmd_images() {
   done < <(docker images --format '{{.Repository}}:{{.Tag}}' | sort -Vr)
   for name in "${unknown[@]}"; do printf '%-8s %-9s %-34s %s\n' unknown - - "$name"; done
   [ ${#failed[@]} = 0 ] || die "these images were not built: ${failed[*]}. The full log is $LOG."
+}
+
+# ---------------------------------------------------------------- status
+
+# Show each started lab, with the state and the load of its devices.
+cmd_status() {
+  [ $# = 0 ] || die "status takes no options. To see it again and again: watch nlx status"
+  docker info >/dev/null 2>&1 || die "Docker does not answer. Run: nlx check"
+  {
+    docker stats --no-stream --format '{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}'
+    docker ps -a --filter label=containerlab --format \
+      '{{.ID}}\t{{.Label "clab-topo-file"}}\t{{.Label "clab-owner"}}\t{{.Label "clab-node-name"}}\t{{.Names}}\t{{.State}}\t{{.Status}}\t{{.Image}}' |
+      sort -t $'\t' -k2,2 -k4,4V
+  } | awk -F '\t' -v cores="$(nproc)" -v disk="$(df --output=avail -BG "$SRV" | tail -n 1 | tr -dc 0-9)" '
+    # Docker writes the use and the limit: 501.8MiB / 39.09GiB
+    function gb(text) { sub(/ .*/, "", text); return text * (text ~ /GiB/ ? 1 : text ~ /MiB/ ? 1 / 1024 : 0) }
+    NF == 3 { cpu[$1] = $2 + 0; mem[$1] = gb($3); next }
+    $2 != lab {
+      lab = $2
+      sub("/[^/]*$", "", $2)
+      printf "%sLab %s, started by %s\n", labs++ ? "\n" : "", $2, $3
+      printf "  %-10s %-10s %-15s %6s %9s  %s\n", "Device", "State", "Up", "CPU", "Memory", "Image"
+    }
+    {
+      # A router that is a virtual machine reports when it has booted. A container does not.
+      state = $6 != "running" ? "stopped" : $7 ~ /unhealthy|starting/ ? "not ready" : $7 ~ /healthy/ ? "ready" : "running"
+      up = "-"
+      if (state != "stopped") { up = $7; sub(/^Up /, "", up); sub(/ \(.*/, "", up) }
+      printf "  %-10s %-10s %-15s %5.0f%% %6.1f GB  %s\n", $4, state, up, cpu[$1], mem[$1], $8
+      if (state == "stopped" || state == "not ready")
+        notes = notes sprintf("note  %s is %s. See why: docker logs --tail 20 %s\n", $4, state, $5)
+      devices++; cpus += cpu[$1] / 100; mems += mem[$1]
+    }
+    END {
+      if (!labs) print "No lab is started."
+      else printf "\nIn use by %d %s: %.1f of %d processor cores, %.1f GB of memory\n", devices, devices == 1 ? "device" : "devices", cpus, cores, mems
+      while ((getline line < "/proc/meminfo") > 0) { split(line, m, " +"); kb[m[1]] = m[2] }
+      printf "Free on the server: %.0f of %.0f GB of memory, %d GB of disk\n", kb["MemAvailable:"] / 1048576, kb["MemTotal:"] / 1048576, disk
+      printf "%s", notes
+    }'
 }
 
 # ---------------------------------------------------------------- time
@@ -1011,6 +1082,7 @@ nlx $NLX_VERSION: a shared netlab server on Ubuntu 26.04 LTS
                          images made from them.
   sudo nlx images add [FOLDER]
                          Build the images that are new or changed, for use in labs.
+  nlx status             Show the started labs, and the state and load of each device.
   nlx time               Start the lab in this folder. Measure until its own tests pass.
   nlx time --list        Show all measured starts.
   sudo nlx uninstall     Remove the software. The labs, images and settings stay.
@@ -1034,6 +1106,7 @@ main() {
     test) cmd_test ;;
     update) cmd_update "$@" ;;
     images) cmd_images "$@" ;;
+    status) cmd_status "$@" ;;
     time) cmd_time "$@" ;;
     uninstall) cmd_uninstall "$@" ;;
     help | -h | --help) usage ;;

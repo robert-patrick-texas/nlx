@@ -59,6 +59,9 @@ nodes:
 - **It finds the version** in the vendor's file name, and gives it to vrnetlab. So keep the file
   name.
 - **It builds in a temporary copy** of vrnetlab, and deletes the copy at the end.
+- **It repairs vrnetlab in that copy.** vrnetlab waits for certain lines on the console of a virtual
+  machine, and misses a line that arrives in two pieces. The device then boots, but never gets its
+  configuration. This is chance, so it can hit one start and not the next.
 - **It sets the image in netlab,** in `/etc/netlab/defaults.yml`. netlab looks for one exact
   version of each image, and seldom the one that you have. nlx does this only when no image is
   set for the device.
@@ -121,8 +124,11 @@ the switch image of 2020-09-29.
 - **Older software:** these run classic IOS 15. For new labs, IOL is lighter and newer.
 - **The version:** vrnetlab cannot read it from the router's file name. nlx reads `159-3.m14` as
   `15.9.3.M14`.
-- **Slow on a virtual server:** on our test server, itself a virtual machine, both needed about 7
-  minutes to boot and then missed their configuration. Not tested on a physical server yet.
+- **No log messages on the console:** nlx turns them off (`no logging console`). A message in the middle
+  of a line that vrnetlab types stopped the configuration for 15 minutes. `show logging` still
+  has the messages.
+- **Very slow on a virtual server:** these images interrupt the processor thousands of times a second.
+  On our test server, itself a virtual machine, that made them too slow to use.
 - **A warning is normal:** netlab says that it changes the SSH library for these devices.
 
 ## IOS XRv 9000
