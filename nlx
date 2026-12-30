@@ -19,7 +19,7 @@
 set -euo pipefail
 umask 022
 
-NLX_VERSION=0.5.0 # raise it with every change to this file
+NLX_VERSION=0.6.0 # raise it with every change to this file
 REPO=https://github.com/robert-patrick-texas/nlx
 
 # What setup installs. Each download is checked against its SHA-256 or its commit.
@@ -456,10 +456,10 @@ EOF
 # ---------------------------------------------------------------- images
 
 # image_of NAME: print the Docker image that nlx makes from a vendor's file, and the vrnetlab
-# folder that builds it. A minus means that Docker loads the file as it is. Nothing is
-# printed for a file that nlx does not know.
+# folder that builds it. A minus means that Docker loads the file as it is, and alpine that
+# nlx builds it. Nothing is printed for a file that nlx does not know.
 image_of() {
-  local v='([0-9]+\.[0-9]+\.[0-9]+[a-z]?)' cml='([0-9]+)[.-]([0-9]+)[.-]([0-9]+[a-z]?)\.tar\.gz'
+  local v='([0-9]+\.[0-9]+\.[0-9]+[a-z]?)' alpine='([0-9]+)-([0-9]+)-([0-9]+)\.qcow2' cml='([0-9]+)[.-]([0-9]+)[.-]([0-9]+[a-z]?)\.tar\.gz'
   sed -nE <<<"$1" \
     -e "s|^c8000v-[^ ]*[._]$v\.qcow2$|vrnetlab/cisco_c8000v:\1 c8000v|p" \
     -e "s|^cat9kv[^ ]*[._-]([0-9]+\.[0-9]+\.[0-9]+[a-z0-9]*)\.qcow2$|vrnetlab/cisco_cat9kv:\1 cat9kv|p" \
@@ -471,7 +471,9 @@ image_of() {
     -e "s|^asav([0-9]+(-[0-9]+)+)\.qcow2$|vrnetlab/cisco_asav:\1 asav|p" \
     -e "s|^nexus9[0-9]+v(64)?\.([0-9]+(\.[0-9A-Z]+)+)\.qcow2$|vrnetlab/cisco_n9kv:\2 n9kv|p" \
     -e "s|^xrv9k-[^ ]*-$v\.qcow2$|vrnetlab/cisco_xrv9k:\1 xrv9k|p" \
-    -e "s|^ios-xrd-control-plane-$cml$|ios-xr/xrd-control-plane:\1.\2.\3 -|p"
+    -e "s|^ios-xrd-control-plane-$cml$|ios-xr/xrd-control-plane:\1.\2.\3 -|p" \
+    -e "s|^alpine-base-$alpine$|nlx/routem:\1.\2.\3 alpine|p" \
+    -e "s|^alpine-trex-$alpine$|nlx/trex:\1.\2.\3 alpine|p"
 }
 
 # device_of IMAGE: print the name that a lab file uses for the device in a Docker image.
@@ -489,6 +491,8 @@ device_of() {
     vrnetlab/cisco_n9kv:*) echo nxos ;;
     vrnetlab/cisco_xrv9k:*) echo xrv9k ;;
     ios-xr/xrd-control-plane:*) echo iosxr ;;
+    nlx/routem:*) echo routem ;;
+    nlx/trex:*) echo trex ;;
   esac
 }
 
@@ -512,6 +516,99 @@ record_image() {
   put "$list" 664 <"$WORK/images" >/dev/null
 }
 
+# build_alpine IMAGE FILE: copy the files out of one of Cisco's Alpine disks into a container.
+# Its programs need no virtual machine, and netlab runs the container like any Linux host.
+build_alpine() {
+  local start base files=$BUILD/alpine root=$WORK/root
+  umount "$root" 2>/dev/null || true # left by a build that failed
+  mkdir -p "$root" "$files" || die "cannot write to $BUILD."
+  # vrnetlab's own base image has the program that reads the disk.
+  base=$(sed -n 's/^FROM //p' "$BUILD/cisco/vios/docker/Dockerfile")
+  run docker run --rm --entrypoint qemu-img -v "$2:/disk.qcow2:ro" -v "$files:/out" "$base" \
+    convert -O raw /disk.qcow2 /out/disk.raw
+  for start in $(partx -rgo START "$files/disk.raw" 2>/dev/null); do
+    mount -o "ro,noload,nosuid,nodev,loop,offset=$((start * 512))" "$files/disk.raw" "$root" 2>/dev/null || continue
+    [ ! -e "$root/etc/alpine-release" ] || break
+    umount "$root"
+  done
+  [ -e "$root/etc/alpine-release" ] || die "there is no Alpine Linux in ${2##*/}."
+  run tar -C "$root" --exclude=./boot --exclude=./dev --exclude=./lib/modules --exclude=./lib/firmware \
+    -cf "$files/root.tar" .
+  umount "$root"
+  rmdir "/tmp/nlx.${WORK#/tmp/nlx.}/root"
+  printf '%s\n' 'FROM scratch' 'ADD root.tar /' 'CMD ["sleep", "infinity"]' >"$files/Dockerfile"
+  if [[ $1 == nlx/trex:* ]]; then
+    printf '%s\n' 'COPY trex /usr/local/bin/' 'RUN chmod 755 /usr/local/bin/trex' 'COPY lab.py /trex/' \
+      'COPY cgi.py /trex/automation/trex_control_plane/interactive/' >>"$files/Dockerfile"
+    # Cisco's console needs this module, and the Python beside it does not have it any more.
+    echo 'from html import escape' >"$files/cgi.py"
+    trex_command >"$files/trex"
+    trex_profile >"$files/lab.py"
+  fi
+  printf '%s\n' disk.raw >"$files/.dockerignore"
+  run docker build -t "$1" "$files"
+  rm -rf "/srv/nlx/state/build.${BUILD#/srv/nlx/state/build.}/alpine"
+}
+
+# The command trex in the TRex container.
+trex_command() {
+  cat <<'END'
+#!/bin/sh
+# Start the TRex server if it does not run yet, then open its console. Written by nlx.
+cd /trex || exit
+if ! pidof _t-rex-64-o >/dev/null; then
+  ports='' info=''
+  for dev in eth1 eth2; do
+    ip=$(ip -4 addr show dev $dev 2>/dev/null | sed -nE 's|.* inet ([0-9.]+)/.*|\1|p' | head -n 1)
+    [ -n "$ip" ] || continue
+    # The neighbor is the other address in this network that netlab wrote to the hosts file.
+    gw=$(awk -v net="${ip%.*}." -v me="$ip" 'index($1, net) == 1 && $1 != me { print $1; exit }' /etc/hosts)
+    ports="$ports, \"--vdev=net_af_packet$dev,iface=$dev\""
+    info="$info
+    - { ip: $ip, default_gw: ${gw:-$ip} }"
+  done
+  [ -n "$ports" ] || { echo "TRex needs a link with an IPv4 address."; exit 1; }
+  # TRex counts ports in pairs.
+  case $info in *default_gw*default_gw*) ;; *) ports="$ports, dummy" ;; esac
+  cat >/etc/trex_cfg.yaml <<EOF
+- version: 2
+  low_end: true
+  port_limit: 2
+  interfaces: [ ${ports#, } ]
+  port_info:$info
+EOF
+  LD_LIBRARY_PATH=/usr/glibc-compat/lib:/lib:/usr/lib nohup ./_t-rex-64-o -i --software --sleeps >/var/log/trex.log 2>&1 &
+  for _ in $(seq 30); do netstat -ltn | grep -q ':4501 ' && break; sleep 1; done
+  netstat -ltn | grep -q ':4501 ' || { tail -n 20 /var/log/trex.log; exit 1; }
+fi
+export PYTHONWARNINGS=ignore
+exec ./trex-console "$@"
+END
+}
+
+# The TRex profile lab.py.
+trex_profile() {
+  cat <<'END'
+# UDP from one TRex port to the other, through the lab. Written by nlx.
+import yaml
+from trex_stl_lib.api import *
+
+
+class Lab:
+    def get_streams(self, direction=0, **kwargs):
+        with open("/etc/trex_cfg.yaml") as cfg:
+            ips = [port["ip"] for port in yaml.safe_load(cfg)[0]["port_info"]]
+        if len(ips) < 2:
+            raise STLError("lab.py needs a TRex with two links")
+        packet = Ether() / IP(src=ips[direction], dst=ips[1 - direction]) / UDP(sport=1025, dport=12) / (64 * "x")
+        return [STLStream(packet=STLPktBuilder(pkt=packet), mode=STLTXCont(pps=1000))]
+
+
+def register():
+    return Lab()
+END
+}
+
 # build_image IMAGE FOLDER FILE
 build_image() {
   local need free place
@@ -522,6 +619,8 @@ build_image() {
   done
   if [ "$2" = - ]; then
     run docker load -i "$3"
+  elif [ "$2" = alpine ]; then
+    build_alpine "$1" "$3"
   else
     ln -sf "$3" "$BUILD/cisco/$2/" || die "cannot write to $BUILD."
     run make -C "$BUILD/cisco/$2" "IMAGE=${3##*/}" "VERSION=${1##*:}" docker-build
@@ -538,7 +637,7 @@ default_image() {
       setting cat8000v.clab.node.env.QEMU_SMP=2
       setting cat8000v.clab.group_vars.netlab_config_mode=startup
       ;;
-    # netlab does not have these two. Each borrows the configuration of a device it has.
+    # netlab does not have the rest. Each borrows the configuration of a device it has.
     cat9kv)
       cat >>/etc/netlab/defaults.yml <<EOF
 
@@ -580,6 +679,16 @@ devices.xrv9k:
       config_templates:
 EOF
       ;;
+    routem | trex)
+      cat >>/etc/netlab/defaults.yml <<EOF
+
+devices.$1:
+  description: Linux with Cisco's $1
+  parent: linux
+  clab.image: $2
+  group_vars.netlab_device_type: linux
+EOF
+      ;;
   esac
   setting "$1.clab.image=$2"
   changed "labs with the device $1 use $2"
@@ -589,7 +698,7 @@ EOF
 # shellcheck disable=SC2329 # the trap in cmd_images calls it
 images_cleanup() {
   local m
-  for m in "$WORK"/iso*; do [ ! -d "$m" ] || umount "$m" 2>/dev/null || true; done
+  for m in "$WORK"/iso* "$WORK/root"; do [ ! -d "$m" ] || umount "$m" 2>/dev/null || true; done
   if [ -n "$BUILD" ]; then
     cat "$BUILD"/cisco/*/cidfile 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1 || true
     BUILD=${BUILD#/srv/nlx/state/build.}

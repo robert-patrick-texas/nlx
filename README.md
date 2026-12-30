@@ -167,8 +167,8 @@ processors and memory it needs, and what nlx changes for it.
   ```
 
 - **Images that you built by hand** with vrnetlab stay, and so do your settings.
-- **Virtual machines:** all but `iol`, `ioll2` and `iosxr` need `/dev/kvm`. On a virtual server,
-  turn on nested virtualization.
+- **Virtual machines:** all but `iol`, `ioll2`, `iosxr`, `trex` and `routem` need `/dev/kvm`. On a
+  virtual server, turn on nested virtualization.
 - **Disk:** a build needs up to five times the size of the file for a while.
 - **Time:** the build starts an 8000V and a CSR once, so these two take some minutes.
 
@@ -225,6 +225,8 @@ Tested on 2026-12-30 on the virtual machine:
   deleted, damaged and unknown files. Images that were built by hand stayed as they were.
 - A lab with an IOL router, an IOL switch and IOS XRd, with OSPF. It worked after 1m11s. The
   files of its images were deleted before the start.
+- A lab with TRex, which sent traffic through an IOL router and got it back, and `routem`, which gave
+  that router 100 BGP routes.
 - The build of the IOSv, IOSvL2, XRv 9000, Nexus 9300v and ASAv images.
 
 Not tested yet:

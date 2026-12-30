@@ -4,7 +4,8 @@ What each image needs, what works, and what nlx changes so that netlab can run i
 images, see [Add a router image](../README.md#add-a-router-image).
 
 Every image runs as a Docker container. In most of them the container starts a virtual machine,
-which needs `/dev/kvm`. IOL and IOS XRd run without one, so they start faster and use less memory.
+which needs `/dev/kvm`. IOL, IOS XRd, TRex and `routem` run without one, so they start faster and
+use less memory.
 
 | Device in the lab file | Image | Runs as | Processors | Memory | State |
 |---|---|---|---|---|---|
@@ -13,6 +14,8 @@ which needs `/dev/kvm`. IOL and IOS XRd run without one, so they start faster an
 | [`iol`](#iol-router-and-iol-switch) | IOL router | Container | No limit | 0.5 GB | Works |
 | [`ioll2`](#iol-router-and-iol-switch) | IOL switch | Container | No limit | 0.5 GB | Works |
 | [`iosxr`](#ios-xrd) | IOS XRd router | Container | No limit | 3 GB | Works |
+| [`trex`](#trex) | TRex traffic generator | Container | No limit | 0.2 GB | Works |
+| [`routem`](#routem) | Linux with Cisco's `routem` | Container | No limit | Under 0.1 GB | Works |
 | [`iosv`](#iosv-and-iosvl2) | IOSv router | Virtual machine | 1 | 0.5 GB | Starts |
 | [`iosvl2`](#iosv-and-iosvl2) | IOSv switch | Virtual machine | 1 | 0.8 GB | Starts |
 | [`xrv9k`](#ios-xrv-9000) | IOS XRv 9000 router | Virtual machine | 2 | 16 GB | Builds |
@@ -35,7 +38,7 @@ memory is what we measured. Some devices keep processors busy even with no traff
 | Catalyst 8000V | About one processor core |
 | Catalyst 9000V | About two |
 | IOS XRd | About an eighth of one |
-| IOL router or switch | Almost nothing |
+| IOL router or switch, TRex, `routem` | Almost nothing |
 
 The others are not measured. The README says
 [why the Catalysts stay busy](../README.md#processor-load).
@@ -162,18 +165,111 @@ File: `csr1000v-*.qcow2`. nlx knows 17.03.08a.
   `vrnetlab/cisco_csr1000v`, and nlx sets that.
 - **The build starts the router once,** so it takes some minutes.
 
+## TRex
+
+File: `alpine-trex-*.qcow2`. Tested with 3.24.4, which holds TRex 3.08.
+
+TRex sends test traffic and counts what comes back. It is no router, but it is in Cisco's CML ISO.
+
+- **A container, not a virtual machine:** nlx copies the files out of Cisco's disk into a container.
+  netlab then treats it as a Linux host, and sets its addresses and routes.
+- **The command `trex`:** Cisco starts TRex with a script that only works in CML. nlx adds the
+  command `trex`. It gives TRex the addresses of `eth1` and `eth2` and their neighbors, starts the
+  server, and opens the console.
+- **A repair:** the console in Cisco's image does not start, because the Python in it lacks the module
+  `cgi`. nlx adds a replacement.
+- **A first test, `lab.py`:** it sends UDP from one port to the other, through whatever is between
+  them. It needs two links.
+- **Not for speed tests:** it runs in software, with no special network card. In our test it sent 5,000
+  packets a second on each port.
+
+[An example](#an-example-with-trex-and-routem) is below.
+
+## routem
+
+File: `alpine-base-*.qcow2`. Tested with 3.24.4, which holds routem 2.1(8).
+
+`routem` is Cisco's program that acts as a neighbor and sends many routes. It knows BGP, OSPF and
+IS-IS. We tested BGP over IPv4.
+
+- **A container, not a virtual machine:** as for TRex.
+- **Its configuration** is a file that you write. Check it with `routem -c FILE`, and run it with
+  `routem -f FILE`, without the space: `routem -fbgp.cfg`.
+- **Other tools** in the same image: `iperf`, `tcpdump` and `traceroute`.
+
+## An example with TRex and routem
+
+One router. TRex sends traffic through it, and `routem` gives it 100 BGP routes. Make three files in
+a new folder in `/srv/nlx/labs`.
+
+`topology.yml`:
+
+```yaml
+nodes:
+  r1: { device: iol, config: [ peer ] }
+  t1: { device: trex }
+  p1: { device: routem, clab.binds: { bgp.cfg: /root/bgp.cfg } }
+links: [ r1-t1, r1-t1, r1-p1 ]
+```
+
+`peer.j2`, the BGP neighbor on the router:
+
+```text
+router bgp 65000
+ neighbor 172.16.2.3 remote-as 65100
+```
+
+`bgp.cfg`, the configuration of `routem`:
+
+```text
+router bgp 65100
+bgp_id 172.16.2.3
+neighbor 172.16.2.1 remote-as 65000
+neighbor 172.16.2.1 update-source 172.16.2.3
+capability ipv4 unicast
+capability refresh
+network 1 100.64.0.0/24 100
+aspath 1 65100
+sendall
+```
+
+Start the lab with `netlab up`. Then send the routes, and leave this window open:
+
+```bash
+netlab connect p1 routem -f/root/bgp.cfg
+```
+
+In a second window, look at the router after half a minute. It shows 100 at the end of the line:
+
+```bash
+netlab connect r1 --show ip bgp summary
+```
+
+Send traffic for 10 seconds, 1,000 packets a second in each direction:
+
+```bash
+netlab connect t1 trex
+```
+
+```text
+trex>start -f lab.py -p 0 1 -d 10
+trex>stats -p
+trex>quit
+```
+
+`opackets` is what each port sent, and `ipackets` is what came back. For more packets, add a rate, such
+as `-m 5kpps`. TRex brings more tests in `/trex/trex_client/interactive/profiles/stl`.
+
 ## Images that nlx leaves alone
 
-Cisco's CML ISO also holds six images that are not routers, switches or firewalls. They are virtual
-machines made for CML. nlx lists them as `unknown`, because a lab here has a lighter way to
-do most of their work:
+Cisco's CML ISO also holds four images that nlx lists as `unknown`. They are virtual machines made for
+CML, and a lab here has a lighter way to do their work:
 
 | Image in the ISO | Use this instead |
 |---|---|
-| Alpine, Alpine desktop, Tiny Core server | `device: linux`, which starts a small container |
+| Alpine desktop, Tiny Core server | `device: linux`, which starts a small container |
 | Ubuntu | `device: linux` with `image: ubuntu:26.04`, or any other Docker image |
 | WAN emulator | Delay and loss on a link: see below |
-| TRex traffic generator | Nothing yet |
 
 netlab can slow a link down by itself. This link has 50 ms of delay and loses 1% of the packets:
 
@@ -186,6 +282,3 @@ links:
 ```
 
 `netlab tc` changes these values while the lab runs.
-
-Two tools in these images have no replacement in nlx yet: TRex, which sends test traffic, and
-`routem` in the Alpine image, which sends OSPF and BGP routes.
