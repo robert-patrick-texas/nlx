@@ -92,14 +92,14 @@ At the end it prints this. The times are from the physical server below:
 
 ```text
 Waiting until the lab passes its own tests
-  4m35s  [FAIL] ...
-  8m35s  [FAIL] ...
+  4m35s  not yet: The switch has three OSPF neighbors
+  8m35s  not yet: r1 and r2 reach r3 through the switch
 
 netlab up:       4m12s
 The lab works:   8m44s
 ```
 
-**A `[FAIL]` line here is normal.** It names the test that the lab does not pass yet, and a new
+**A `not yet` line is normal.** It names the first test that the lab does not pass yet, and a new
 line appears when that changes. `nlx time` keeps waiting until every test passes. It also shows
 how long each Cisco device took to boot.
 

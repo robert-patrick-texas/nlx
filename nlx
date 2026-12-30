@@ -20,7 +20,7 @@
 set -euo pipefail
 umask 022
 
-NLX_VERSION=0.7.2 # raise it with every change to this file
+NLX_VERSION=0.7.3 # raise it with every change to this file
 REPO=https://github.com/robert-patrick-texas/nlx
 
 # What setup installs. Each download is checked against its SHA-256 or its commit.
@@ -922,9 +922,16 @@ cmd_time() {
         works=$((SECONDS - start))
         break
       fi
-      # Say why the lab does not work yet, each time the reason changes.
-      why=$(grep -m 1 -F '[FAIL]' <<<"$out" || true)
-      [ "$why" = "$last" ] || say "  $(minutes $((SECONDS - start)))  ${why:-$out}"
+      # Say what does not work yet, each time that changes. netlab prints the name and the
+      # description of a test first, and [FAIL] below it.
+      why=$(awk '/^\[FAIL\]/ { print test == "" ? $0 : test; exit }
+        /^\[/ && !/^\[(PASS|WARNING|INFO)\]/ {
+          test = $0
+          sub(/ *\[ node\(s\):.*/, "", test)
+          sub(/^\[[^]]*\] +/, "", test)
+          if (test == "Starting test") test = "the test " $1
+        }' <<<"$out")
+      [ "$why" = "$last" ] || say "  $(minutes $((SECONDS - start)))  not yet: ${why:-$out}"
       last=$why
       [ $((SECONDS - start)) -le "$limit" ] || { works=never; break; }
       sleep 5

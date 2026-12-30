@@ -107,7 +107,7 @@ validate:
     valid: stdout.count('Full') == 1
 ```
 
-- **While it waits,** it shows which test fails. It gives up after 90 minutes.
+- **While it waits,** it shows the first test that does not pass yet. It gives up after 90 minutes.
 - **`nlx time --list`** shows every measured start on this server: the lab, both times, how many
   other labs ran, and the devices. Other labs make a start slower, so compare like with like.
 - **The netlab documents** explain [more tests](https://netlab.tools/topology/validate/).
