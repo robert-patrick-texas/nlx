@@ -20,7 +20,7 @@
 set -euo pipefail
 umask 022
 
-NLX_VERSION=0.7.0 # raise it with every change to this file
+NLX_VERSION=0.7.1 # raise it with every change to this file
 REPO=https://github.com/robert-patrick-texas/nlx
 
 # What setup installs. Each download is checked against its SHA-256 or its commit.
@@ -610,11 +610,46 @@ def register():
 END
 }
 
-# Two fixes for vrnetlab. With both faults the device boots, but does not get its configuration.
+# Three fixes for vrnetlab. Without them a device can boot and still not be ready for netlab.
 # 1. vrnetlab waits for a line on the console, and misses it when it arrives in two pieces.
 # 2. On IOSv, a log message in the middle of a line that vrnetlab types stops the typing.
+# 3. ASAv 9.17 and newer asks for a new password at the first login, until it has restarted.
 vrnetlab_fix() {
   cat <<'END'
+--- a/cisco/asav/docker/launch.py
++++ b/cisco/asav/docker/launch.py
+@@ -71,3 +71,12 @@ class ASAv_vm(vrnetlab.VM):
+
+-        (ridx, match, res) = self.con_expect([b"ciscoasa>"], 1)
++        if getattr(self, "configured", False):
++            (ridx, match, res) = self.con_expect([re.escape(self.hostname).encode() + b"> "], 1)
++            if match:
++                self.scrapli_tn.close()
++                startup_time = datetime.datetime.now() - self.start_time
++                self.logger.info("Startup complete in: %s" % startup_time)
++                self.running = True
++                return
++        else:
++            (ridx, match, res) = self.con_expect([b"ciscoasa>"], 1)
+         if match:  # got a match!
+@@ -88,7 +97,7 @@ class ASAv_vm(vrnetlab.VM):
+
+-                # startup time?
+-                startup_time = datetime.datetime.now() - self.start_time
+-                self.logger.debug("Startup complete in: %s" % startup_time)
+-                # mark as running
+-                self.running = True
++                # Since ASA 9.17 a new user must change the password at the first SSH login.
++                # The ASA forgets that when it restarts. A reset instead of a reload loses the SSH key.
++                self.logger.info("Configuration saved, restarting once")
++                self.configured = True
++                self.wait_write("reload noconfirm", wait=None)
+                 return
+@@ -208,4 +217,2 @@ ssh timeout 60"""
+         con.send_command("write memory")
+-        self.logger.debug("Closing connection")
+-        con.close()
+
 --- a/cisco/vios/docker/launch.py
 +++ b/cisco/vios/docker/launch.py
 @@ -156,3 +156,4 @@ class VIOS_vm(vrnetlab.VM):
@@ -707,6 +742,10 @@ devices.xrv9k:
     node:
       kind: cisco_xrv9k
       config_templates:
+      # As in Cisco's CML. With the 16 GB that containerlab gives it, the router hangs at its start.
+      env:
+        QEMU_SMP: 4
+        QEMU_MEMORY: 20480
 EOF
       ;;
     routem | trex)

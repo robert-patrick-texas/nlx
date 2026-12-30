@@ -257,13 +257,15 @@ Tested on 2026-12-30 on the virtual machine:
 - `nlx status` with two labs, a device that still booted and a device that was stopped.
 - A lab with TRex, which sent traffic through an IOL router and got it back, and `routem`, which gave
   that router 100 BGP routes.
-- The build of the IOSv, IOSvL2, XRv 9000, Nexus 9300v and ASAv images.
+- An ASAv: netlab configured it after a restart by hand. The image where nlx adds that restart took
+  an SSH login at the first try.
+
+Tested on 2026-12-30 on a physical server: `nlx images` with the full list, and a lab where an IOL
+router had five OSPF neighbors: IOSv, IOSvL2, CSR 1000v, IOS XRv 9000 and Nexus 9300v.
 
 Not tested yet:
 
-- A working lab with IOSv, IOSvL2, the XRv 9000, Nexus 9300v, ASAv or CSR 1000v. The two IOSv
-  devices started, but the virtual machine was too slow for them to take their configuration.
-  Without KVM they were fast enough: all 12 switches and all 4 routers took theirs.
+- Traffic through an ASAv.
 - The Catalyst 9000V in Q200 mode.
 - A lab connected to real equipment.
 - A server behind a proxy.

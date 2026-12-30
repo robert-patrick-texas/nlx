@@ -16,19 +16,17 @@ use less memory.
 | [`iosxr`](#ios-xrd) | IOS XRd router | Container | No limit | 3 GB | Works |
 | [`trex`](#trex) | TRex traffic generator | Container | No limit | 0.2 GB | Works |
 | [`routem`](#routem) | Linux with Cisco's `routem` | Container | No limit | Under 0.1 GB | Works |
-| [`iosv`](#iosv-and-iosvl2) | IOSv router | Virtual machine | 1 | 0.5 GB | Starts |
-| [`iosvl2`](#iosv-and-iosvl2) | IOSv switch | Virtual machine | 1 | 0.8 GB | Starts |
-| [`xrv9k`](#ios-xrv-9000) | IOS XRv 9000 router | Virtual machine | 2 | 16 GB | Builds |
-| [`nxos`](#nexus-9300v) | Nexus 9300v switch | Virtual machine | 4 | 10 GB | Builds |
-| [`asav`](#asav) | ASAv firewall | Virtual machine | 1 | 2 GB | Builds |
-| [`csr`](#csr-1000v) | CSR 1000v router | Virtual machine | 1 | 4 GB | Not tested |
+| [`iosv`](#iosv-and-iosvl2) | IOSv router | Virtual machine | 1 | 0.5 GB | Works |
+| [`iosvl2`](#iosv-and-iosvl2) | IOSv switch | Virtual machine | 1 | 0.8 GB | Works |
+| [`xrv9k`](#ios-xrv-9000) | IOS XRv 9000 router | Virtual machine | 4 | 20 GB | Works |
+| [`nxos`](#nexus-9300v) | Nexus 9300v switch | Virtual machine | 4 | 10 GB | Works |
+| [`asav`](#asav) | ASAv firewall | Virtual machine | 1 | 2 GB | Configured |
+| [`csr`](#csr-1000v) | CSR 1000v router | Virtual machine | 1 | 4 GB | Works |
 
 **State** says how far our tests went, on 2026-12-29 and 2026-12-30:
 
 - **Works:** a lab passed traffic or routes through it.
-- **Starts:** it started, but our test server was too slow for it to take its configuration.
-- **Builds:** nlx built the image. No lab has started it yet.
-- **Not tested:** nlx knows the file, and nobody has built the image yet.
+- **Configured:** netlab logged in and configured it. No lab has sent traffic through it yet.
 
 **Processors and memory** are what a virtual machine gets at its start. For the containers, the
 memory is what we measured. Some devices keep processors busy even with no traffic:
@@ -48,8 +46,8 @@ To give one virtual machine more, set it on that device in the lab file:
 ```yaml
 nodes:
   r1:
-    device: xrv9k
-    clab.env: { QEMU_SMP: 4, QEMU_MEMORY: 20480 }
+    device: cat8000v
+    clab.env: { QEMU_SMP: 4, QEMU_MEMORY: 8192 }
 ```
 
 `QEMU_SMP` is the number of processors, and `QEMU_MEMORY` is in MB.
@@ -118,8 +116,8 @@ File: `ios-xrd-control-plane-*.tar.gz`. Tested with 26.3.1.
 
 ## IOSv and IOSvL2
 
-Files: `vios-*.qcow2` for the router, `vios_l2-*.qcow2` for the switch. Built with 15.9(3)M14 and
-the switch image of 2020-09-29.
+Files: `vios-*.qcow2` for the router, `vios_l2-*.qcow2` for the switch. Tested with 15.9(3)M14
+and the switch image of 2020-09-29.
 
 - **Older software:** these run classic IOS 15. For new labs, IOL is lighter and newer.
 - **The version:** vrnetlab cannot read it from the router's file name. nlx reads `159-3.m14` as
@@ -133,20 +131,19 @@ the switch image of 2020-09-29.
 
 ## IOS XRv 9000
 
-File: `xrv9k-*.qcow2`. Built with 26.3.1.
+File: `xrv9k-*.qcow2`. Tested with 26.3.1.
 
 - **A new device:** netlab runs only IOS XRd as a container. nlx adds the XRv 9000 as `xrv9k`, with
-  the configuration that netlab has for IOS XRd. This is new, so check the first lab with care.
+  the configuration that netlab has for IOS XRd.
 - **A slow start:** vrnetlab says that the first boot takes 20 minutes or more, and each lab start
   is a first boot. Raise the time that netlab waits: see [Slow starts](../README.md#slow-starts).
-- **Fewer resources than in CML:** containerlab gives it 2 processors and 16 GB. CML gives it 4 and
-  20 GB. If it is slow, give it more with
-  `clab.env`, as shown under the table.
+- **More memory:** containerlab gives it 2 processors and 16 GB. With 16 GB, version 26.3.1 hangs two
+  minutes after its start, and shows no error. nlx gives it 4 processors and 20 GB, as CML does.
 - **When to use it:** to test its data plane. For routing protocols, IOS XRd is far lighter.
 
 ## Nexus 9300v
 
-File: `nexus9300v*.qcow2`. Built with 10.6(4)M.
+File: `nexus9300v*.qcow2`. Tested with 10.6(4)M.
 
 - **The version:** vrnetlab cannot read it from Cisco's file name, so nlx does.
 - **The image name:** netlab looks for `vrnetlab/vr-n9kv`, an old name. vrnetlab now builds
@@ -154,14 +151,16 @@ File: `nexus9300v*.qcow2`. Built with 10.6(4)M.
 
 ## ASAv
 
-File: `asav*.qcow2`. Built with 9.24(10)1.
+File: `asav*.qcow2`. Tested with 9.24(10)1.
 
-- **No changes** beyond the ones for every image. netlab calls its own support for this device
-  minimal.
+- **One more restart:** since version 9.17, the ASA asks for a new password at the first login, and
+  netlab cannot answer that. The ASA stops asking after a restart. So nlx makes vrnetlab restart the
+  firewall once, after it saved the configuration. Each start takes some minutes longer.
+- **Minimal support in netlab:** that is what netlab calls it. It was made for version 9.16.
 
 ## CSR 1000v
 
-File: `csr1000v-*.qcow2`. nlx knows 17.03.08a.
+File: `csr1000v-*.qcow2`. Tested with 17.03.08a.
 
 - **An older router:** the Catalyst 8000V replaces it. Use it to test against routers that still run
   it.
