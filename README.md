@@ -8,6 +8,7 @@ It does not install Vagrant or libvirt.
 ## Documents
 
 - [Cookbook](COOKBOOK.md): complete labs to copy and run.
+- [Device images](docs/IMAGES.md): what each image needs, and what nlx changes for it.
 - [Setup steps](docs/SETUP-STEPS.md): what setup does, and why.
 - [Releases](https://github.com/robert-patrick-texas/nlx/releases): what is new in each version.
 - [Website](https://robert-patrick-texas.github.io/nlx/): these documents as web pages.
@@ -154,19 +155,8 @@ so for a list of its files use `sudo nlx images`.
 file somewhere: `docker image prune -a` deletes each image that no lab uses at that moment, and
 then you need the file again.
 
-| Device in the lab file | Image | File name | Memory |
-|---|---|---|---|
-| `cat8000v` | Catalyst 8000V | `c8000v-*.qcow2` | 4 GB |
-| `cat9kv` | Catalyst 9000V | `cat9kv*.qcow2` | 18 GB |
-| `csr` | CSR 1000v | `csr1000v-*.qcow2` | 4 GB |
-| `iol` | IOL router | `iol-xe-*.tar.gz` | 1 GB |
-| `ioll2` | IOL switch | `ioll2-xe-*.tar.gz` | 1 GB |
-| `iosv` | IOSv router | `vios-*.qcow2` | 0.5 GB |
-| `iosvl2` | IOSv switch | `vios_l2-*.qcow2` | 0.8 GB |
-| `iosxr` | IOS XRd | `ios-xrd-control-plane-*.tar.gz` | 3 GB |
-| `xrv9k` | IOS XRv 9000 | `xrv9k-*.qcow2` | 24 GB |
-| `nxos` | Nexus 9300v | `nexus9300v*.qcow2` | 10 GB |
-| `asav` | ASAv firewall | `asav*.qcow2` | 2 GB |
+[Device images](docs/IMAGES.md) lists each image that nlx knows: its name in a lab file, the
+processors and memory it needs, and what nlx changes for it.
 
 - **Keep the vendor's file name.** nlx reads the version from it.
 - **The version that labs use:** the first `add` sets the newest one. A version that you add later
@@ -181,19 +171,6 @@ then you need the file again.
   turn on nested virtualization.
 - **Disk:** a build needs up to five times the size of the file for a while.
 - **Time:** the build starts an 8000V and a CSR once, so these two take some minutes.
-
-### Notes on some devices
-
-- **Catalyst 8000V:** nlx gives each router two processors. With one, the start took several times
-  as long in our test. The router gets its configuration while it boots (netlab's `startup` mode).
-  Without that, netlab turns on LLDP over SSH, which resets the router's management port and can
-  break the session. netlab calls this mode experimental, and it does not report errors in the
-  configuration.
-- **Catalyst 9000V:** 8 ports can carry traffic, `GigabitEthernet1/0/1` to `1/0/8`. They come up
-  minutes after `netlab up` reports success. netlab does not have this device, so nlx adds it.
-- **IOS XRv 9000:** its first boot takes 20 minutes or more, in every lab. See
-  [Slow starts](#slow-starts). netlab does not have this device either. nlx adds it, with the
-  configuration that netlab has for IOS XRd.
 
 ### Processor load
 
