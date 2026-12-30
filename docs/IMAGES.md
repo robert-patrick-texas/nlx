@@ -135,8 +135,9 @@ File: `xrv9k-*.qcow2`. Tested with 26.3.1.
 
 - **A new device:** netlab runs only IOS XRd as a container. nlx adds the XRv 9000 as `xrv9k`, with
   the configuration that netlab has for IOS XRd.
-- **A slow start:** vrnetlab says that the first boot takes 20 minutes or more, and each lab start
-  is a first boot. Raise the time that netlab waits: see [Slow starts](../README.md#slow-starts).
+- **A slow start:** each lab start is a first boot. On a physical server it took up to 10 minutes.
+  vrnetlab says 20 minutes or more. Raise the time that netlab waits: see
+  [Slow starts](../README.md#slow-starts).
 - **More memory:** containerlab gives it 2 processors and 16 GB. With 16 GB, version 26.3.1 hangs two
   minutes after its start, and shows no error. nlx gives it 4 processors and 20 GB, as CML does.
 - **When to use it:** to test its data plane. For routing protocols, IOS XRd is far lighter.

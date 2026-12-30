@@ -20,7 +20,7 @@
 set -euo pipefail
 umask 022
 
-NLX_VERSION=0.7.1 # raise it with every change to this file
+NLX_VERSION=0.7.2 # raise it with every change to this file
 REPO=https://github.com/robert-patrick-texas/nlx
 
 # What setup installs. Each download is checked against its SHA-256 or its commit.
@@ -28,8 +28,8 @@ DOCKER_VERSION=5:29.10.2-1~ubuntu.26.04~resolute
 CONTAINERD_VERSION=2.4.3-1~ubuntu.26.04~resolute
 BUILDX_VERSION=0.39.1-1~ubuntu.26.04~resolute
 DOCKER_KEY_SHA256=1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570
-CONTAINERLAB_VERSION=0.83.0
-CONTAINERLAB_SHA256=679bce04e29f9f96784b6415d04675bb57ab52ffac3a63277f6157ee3635b998
+CONTAINERLAB_VERSION=0.84.0
+CONTAINERLAB_SHA256=e34c523ca251a4451d4aad31c6fcf8d8c61a334a7982e0d4af4a45d6880329b4
 UV_VERSION=0.14.0
 UV_SHA256=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
 VRNETLAB_COMMIT=ff1b3a7566f10b895c810184afe9aa49caccc5b6
@@ -37,7 +37,7 @@ NOKIA_COMMIT=7e98be3ffbbe22e5f6b2fdad1f02cf481d4cbe0c
 
 # Python 3.13 and Ansible 11: netlab's own installer holds Ansible at 11.10 or older, and
 # that Ansible supports Python up to 3.13. The date keeps every other package repeatable.
-NETLAB_INSTALL=(--python 3.13 --exclude-newer 2026-12-29T00:00:00Z
+NETLAB_INSTALL=(--python 3.13 --exclude-newer 2026-12-30T00:00:00Z
   --with 'ansible<=11.10' --with-executables-from ansible-core
   --with 'netmiko[par4]' --with ansible-pylibssh --with ncclient --with jmespath
   networklab==26.13)

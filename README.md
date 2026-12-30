@@ -257,11 +257,10 @@ Tested on 2026-12-30 on the virtual machine:
 - `nlx status` with two labs, a device that still booted and a device that was stopped.
 - A lab with TRex, which sent traffic through an IOL router and got it back, and `routem`, which gave
   that router 100 BGP routes.
-- An ASAv: netlab configured it after a restart by hand. The image where nlx adds that restart took
-  an SSH login at the first try.
 
-Tested on 2026-12-30 on a physical server: `nlx images` with the full list, and a lab where an IOL
-router had five OSPF neighbors: IOSv, IOSvL2, CSR 1000v, IOS XRv 9000 and Nexus 9300v.
+Tested on 2026-12-30 on a physical server: `nlx images` with the full list, and `nlx time` with a lab
+of seven devices. netlab configured all seven. An IOL router had five OSPF neighbors: IOSv, IOSvL2,
+CSR 1000v, IOS XRv 9000 and Nexus 9300v. The seventh device was an ASAv.
 
 Not tested yet:
 
