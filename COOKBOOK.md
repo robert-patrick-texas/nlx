@@ -1,7 +1,8 @@
 # nlx cookbook
 
-Complete labs to copy and run. Each recipe assumes a server where `sudo nlx setup` is done
-and `nlx check` shows no `FAIL`. The [README](README.md) explains the settings.
+Complete labs to copy and run, and how to check your own. Each recipe assumes a server where
+`sudo nlx setup` is done and `nlx check` shows no `FAIL`. The [README](README.md) explains the
+settings.
 
 ## Three Catalyst 8000V routers and a Catalyst 9000V switch
 
@@ -193,3 +194,68 @@ This line is from the slow VM:
 Started           Lab              netlab up  Works      Other labs  Devices
 2026-12-29 23:00  cisco            21m34s     59m13s     0           3 cisco_c8000v, 1 cisco_cat9kv
 ```
+
+## Check a topology before you start the lab
+
+Find mistakes in seconds, not after the devices boot. Tested on 2026-12-30 with netlab 26.13.
+
+### 1. Check the file
+
+Run this in the lab's folder:
+
+```bash
+netlab create -o none
+```
+
+It checks the whole topology. It starts nothing and writes no files, so it is safe while the lab
+runs.
+
+netlab looks for `topology.yml`. If your file has another name, such as `topology.yaml`, add it:
+
+```bash
+netlab create -o none topology.yaml
+```
+
+A good topology shows no error. A warning does not stop the lab. A mistake looks like this:
+
+```text
+Errors encountered while processing topology.yml
+IncorrectValue in links: Link string r1-r9 in links[1] refers to an unknown node r9
+... See also: https://netlab.tools/links/#link-formats
+Fatal error in netlab: Cannot proceed beyond this point due to errors, exiting
+```
+
+In a script, use the exit code: 0 is good, 1 is a mistake.
+
+`nlx check` does not do this. It checks the server, not a topology.
+
+### 2. Look at the result
+
+| Command | What it shows |
+|---|---|
+| `netlab create -o yaml` | The full topology, with every address and default |
+| `netlab create -o yaml:nodes.r1.interfaces` | One part of it: the interfaces of `r1` |
+| `netlab show devices` | The valid device types |
+| `netlab show attributes --module ospf` | The valid settings for a module |
+
+### 3. See what the start would do
+
+```bash
+netlab up --dry-run
+netlab validate --list
+```
+
+The first command writes the lab's configuration files and shows the commands that `netlab up`
+would run. It starts nothing. If the lab already runs, it stops with an error and changes nothing.
+
+The second command lists the tests in the section `validate`. It needs the files from the first.
+
+### What this does not find
+
+A good result means that netlab accepts the topology. It does not show that:
+
+- the device images are on the server;
+- the server has enough memory;
+- the devices accept their configuration.
+
+Only a start shows that. `nlx time` starts the lab and waits until it passes its own tests.
