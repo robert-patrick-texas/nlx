@@ -5,6 +5,13 @@ It installs [netlab](https://netlab.tools/), [containerlab](https://containerlab
 Docker, [vrnetlab](https://github.com/srl-labs/vrnetlab), and one shared `uv` and Python.
 It does not install Vagrant or libvirt.
 
+## Documents
+
+- [Cookbook](COOKBOOK.md): complete labs to copy and run.
+- [Setup steps](docs/SETUP-STEPS.md): what setup does, and why.
+- [Releases](https://github.com/robert-patrick-texas/nlx/releases): what is new in each version.
+- [Website](https://robert-patrick-texas.github.io/nlx/): these documents as web pages.
+
 ## Install
 
 ```bash
@@ -230,6 +237,3 @@ Not tested yet:
 - Cisco IOL, and the Catalyst 9000V in Q200 mode.
 - A lab connected to real equipment.
 - A server behind a proxy.
-
-[`COOKBOOK.md`](COOKBOOK.md) has complete labs to copy and run.
-[`docs/SETUP-STEPS.md`](docs/SETUP-STEPS.md) lists each setup step and its reason.

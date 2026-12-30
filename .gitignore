@@ -21,3 +21,6 @@ local.env
 /local-notes/
 # Claude Code's local settings, and the worktrees of its agents
 /.claude/
+
+# The website that make docs builds
+/_site/
