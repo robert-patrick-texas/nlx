@@ -37,11 +37,13 @@ netlab down --cleanup
 |---|---|
 | `sudo nlx setup` | Install, repair or update |
 | `sudo nlx add-user NAME` | Let a person use the labs |
+| `sudo nlx remove-user NAME` | Take the labs away from a person |
 | `nlx check` | Say what is wrong and how to fix it |
 | `sudo nlx test` | Start a small lab, pass traffic, stop it |
 | `sudo nlx update` | Get the newest release, show what changes, ask, and run its setup |
 | `nlx time` | Start the lab in this folder and measure how long it takes |
 | `nlx time --list` | Show all measured starts |
+| `sudo nlx uninstall` | Remove the software, keep the labs, images and settings |
 
 **After the server restarts,** labs do not come back whole. `nlx check` lists them. In the
 folder of each one, run `netlab down --cleanup`, then `netlab up`.
@@ -86,6 +88,31 @@ Your settings in `/etc/netlab/defaults.yml` stay as they are.
 The update installs the newest [release](https://github.com/robert-patrick-texas/nlx/releases)
 and runs it as root. There is no command to go back to an older version. Version 0.1.0 has no `update`: run the install commands above
 once more.
+
+## Remove a person
+
+```bash
+sudo nlx remove-user alice
+```
+
+This takes away the groups `netops`, `docker` and `clab_admins`, and with them `sudo` without a
+password. The account, its files and the labs stay. A person who is logged in keeps the old
+rights until logout; the command tells you how to end that at once.
+
+## Uninstall
+
+```bash
+sudo nlx uninstall
+```
+
+It lists what is removed and what is kept, and asks you to type `yes`.
+
+- **Removed:** nlx, netlab, Ansible, containerlab, uv, the shared Python, Docker, and the `sudo`
+  rule of the `netops` group.
+- **Kept:** the labs and router files in `/srv/nlx`, Docker's images, your settings, and the
+  accounts. Setup brings everything back. At the end you see the commands that delete these too.
+- **It refuses** while a lab is started, and when you would lose your own `sudo`. Docker stays
+  when it has containers that are not labs.
 
 ## Add a router image
 
@@ -187,6 +214,8 @@ Tested on 2026-12-29 on a clean Ubuntu 26.04 virtual machine:
   then run again.
 - `nlx update` from older versions of Docker, containerlab, uv and netlab.
 - `nlx time` with small labs and with the first recipe in the cookbook.
+- `nlx remove-user`, and `nlx uninstall` with a new setup after it: labs, images and settings
+  were all still there.
 - One user started a lab, and another stopped it. Two users started labs together.
 - Labs with Linux, FRRouting, Nokia SR Linux, and a MikroTik router built with vrnetlab.
 - Catalyst 8000V 17.18.05 and 26.02.02, routing to each other with OSPF over IPv4 and IPv6.
@@ -201,8 +230,6 @@ Not tested yet:
 - Cisco IOL, and the Catalyst 9000V in Q200 mode.
 - A lab connected to real equipment.
 - A server behind a proxy.
-
-Not built yet: a command to remove a user, and a command to uninstall.
 
 [`COOKBOOK.md`](COOKBOOK.md) has complete labs to copy and run.
 [`docs/SETUP-STEPS.md`](docs/SETUP-STEPS.md) lists each setup step and its reason.

@@ -4,10 +4,12 @@
 #
 #   sudo bash nlx setup               install everything, or repair and update it
 #   sudo nlx add-user NAME            let a person use the labs
+#   sudo nlx remove-user NAME         take the labs away from a person
 #   nlx check                         say what is wrong, change nothing
 #   sudo nlx test                     start a small lab, pass traffic, stop it
 #   sudo nlx update                   get the newest release of nlx and run its setup
 #   nlx time                          start the lab in this folder and measure how long it takes
+#   sudo nlx uninstall                remove the software, keep the labs, images and settings
 #
 # Setup is safe to run again: it changes only what is missing or older than the versions
 # below.
@@ -15,7 +17,7 @@
 set -euo pipefail
 umask 022
 
-NLX_VERSION=0.3.0 # raise it with every change to this file
+NLX_VERSION=0.4.0 # raise it with every change to this file
 REPO=https://github.com/robert-patrick-texas/nlx
 
 # What setup installs. Each download is checked against its SHA-256 or its commit.
@@ -556,6 +558,106 @@ cmd_update() {
   bash "$WORK/nlx" setup
 }
 
+# ---------------------------------------------------------------- remove
+
+# leave_groups NAME GROUP...
+leave_groups() {
+  local user=$1 g
+  shift
+  for g in "$@"; do
+    in_group "$user" "$g" || continue
+    run gpasswd -d "$user" "$g"
+    changed "$user is out of the group $g"
+  done
+}
+
+cmd_remove_user() {
+  [ $# = 1 ] || die "use: sudo nlx remove-user NAME"
+  need_root
+  [ "$(id -un -- "$1" 2>/dev/null)" = "$1" ] || die "there is no account $1."
+  [ "$1" != "${SUDO_USER:-}" ] ||
+    die "you cannot remove yourself: setup adds the person who runs it. Ask another admin."
+  [ "$(id -gn -- "$1")" != "$GROUP" ] ||
+    die "$GROUP is the main group of $1. Change that first: sudo usermod -g NEWGROUP $1"
+  leave_groups "$1" "$GROUP" docker clab_admins
+  if [ "$CHANGES" = 0 ]; then
+    say "$1 is not a lab user. Nothing changed."
+    return
+  fi
+  say "$1 cannot use the labs any more. The account, its files and the labs stay."
+  ! pgrep -u "$1" >/dev/null ||
+    say "note  $1 is active now and keeps the old rights until logout. End that: sudo loginctl terminate-user $1"
+  ! in_group "$1" sudo || say "note  $1 is still in the group sudo, and can become root."
+}
+
+# True when a person has sudo from somewhere else than the rule that nlx wrote.
+other_sudo() {
+  in_group "$1" sudo || in_group "$1" admin ||
+    find /etc/sudoers /etc/sudoers.d -type f ! -path /etc/sudoers.d/nlx -exec cat {} + |
+    awk -v u="$1" '$1 == u { found = 1 } END { exit !found }'
+}
+
+cmd_uninstall() {
+  local answer='' docker=no u
+  [ $# = 0 ] || die "uninstall takes no options."
+  need_root
+  exec 9>/run/nlx.lock
+  flock -n 9 || die "nlx setup is running."
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && ! other_sudo "$SUDO_USER"; then
+    die "you would lose sudo, because you have it only through the group $GROUP. First: sudo usermod -aG sudo $SUDO_USER, and set a password: sudo passwd $SUDO_USER"
+  fi
+  if command -v docker >/dev/null; then
+    docker info >/dev/null 2>&1 ||
+      die "Docker does not answer, so nlx cannot see if labs run. Start it: sudo systemctl start docker"
+    [ -z "$(docker ps -aq --filter label=containerlab)" ] ||
+      die "there are started labs. Stop them first: netlab status --all"
+    docker=yes
+    [ -z "$(docker ps -aq)" ] || docker=busy
+  fi
+
+  say "This is removed:"
+  say "  netlab, Ansible, containerlab, uv, and the shared Python in $OPT"
+  [ $docker != yes ] || say "  Docker"
+  say "  the sudo rule of the group $GROUP, and its members' rights to Docker and containerlab"
+  say "  nlx"
+  say "This is kept:"
+  [ $docker != busy ] || say "  Docker, because it has containers that are not labs"
+  say "  the labs, and the files for router images, in $SRV"
+  say "  Docker's images, with the router images you built"
+  say "  the settings: /etc/netlab/defaults.yml and /etc/docker/daemon.json"
+  say "  the accounts and the group $GROUP"
+  say "Python environments that people made with the shared Python stop working."
+  say "To get everything back, run setup again."
+  printf 'Type yes to uninstall: '
+  read -r answer || true
+  [ "$answer" = yes ] || { say "Nothing changed."; return; }
+
+  for u in $(members); do leave_groups "$u" docker clab_admins; done
+  if [ -n "$(deb_version containerlab)" ]; then apt_get remove containerlab; fi
+  if [ $docker = yes ]; then
+    # The first two came along with Docker.
+    for u in docker-ce-rootless-extras docker-compose-plugin \
+      docker-ce docker-ce-cli containerd.io docker-buildx-plugin; do
+      if [ -n "$(deb_version $u)" ]; then apt_get remove $u; fi
+    done
+    rm -f /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc
+  fi
+  if [ -x /usr/local/bin/uv ]; then run /usr/local/bin/uv cache clean; fi
+  find /usr/local/bin -maxdepth 1 -lname '/opt/nlx/*' -delete
+  rm -rf /opt/nlx /usr/share/ansible/collections/ansible_collections/nokia/srlinux
+  rm -f /usr/local/bin/uv /usr/local/bin/uvx /etc/profile.d/nlx.sh
+  git config --system --unset-all safe.directory '^/srv/nlx/vrnetlab$' 2>/dev/null || true
+  rm -f /etc/sudoers.d/nlx /usr/local/bin/nlx
+
+  say "nlx is uninstalled. Restart the server when you can: that clears Docker's network rules."
+  say
+  say "To delete the rest too, run these. The labs and the images are then gone for good:"
+  say "  sudo rm -rf /srv/nlx /etc/netlab/defaults.yml"
+  if [ $docker != busy ] && [ -d /var/lib/docker ]; then
+    say "  sudo rm -rf /var/lib/docker /var/lib/containerd /etc/docker/daemon.json"
+  fi
+}
+
 # ---------------------------------------------------------------- main
 
 usage() {
@@ -568,11 +670,14 @@ nlx $NLX_VERSION: a shared netlab server on Ubuntu 26.04 LTS
                          network must not use them. Default: $RANGE
                          --user: a person who uses the labs. Repeat it for more.
   sudo nlx add-user NAME Let a person use the labs. Makes the account if needed.
+  sudo nlx remove-user NAME
+                         Take the labs away from a person. The account stays.
   nlx check              Say what is wrong. Changes nothing.
   sudo nlx test          Start a small lab, pass traffic, stop it.
   sudo nlx update        Get the newest release, show what changes, ask, and run its setup.
   nlx time               Start the lab in this folder. Measure until its own tests pass.
   nlx time --list        Show all measured starts.
+  sudo nlx uninstall     Remove the software. The labs, images and settings stay.
 EOF
 }
 
@@ -588,10 +693,12 @@ main() {
       add_user "$1"
       say "$1 can use the labs after the next login."
       ;;
+    remove-user) cmd_remove_user "$@" ;;
     check) cmd_check ;;
     test) cmd_test ;;
     update) cmd_update "$@" ;;
     time) cmd_time "$@" ;;
+    uninstall) cmd_uninstall "$@" ;;
     help | -h | --help) usage ;;
     version | --version) say "nlx $NLX_VERSION" ;;
     *) die "there is no command $cmd. See: nlx help" ;;
